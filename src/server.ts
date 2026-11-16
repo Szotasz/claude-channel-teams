@@ -1294,7 +1294,7 @@ const listener = startListener({
       messageText,
     }),
   decisions,
-  sharedFiles: async (lookup, fromName) =>
+  ...(config.channelAttachments ? { sharedFiles: async (lookup, fromName) =>
     fetchSharedFiles(lookup, fromName, {
       getGraphToken: () => graphToken.getToken(),
       getBotToken: () => inlineImageCredentials.getToken(),
@@ -1304,6 +1304,7 @@ const listener = startListener({
       channelDriveCache: channelDriveIds,
       driveOwnerCache: driveOwners,
     }),
+  } : {}),
 })
 
 // ── Graph backfill of undelivered channel messages (TEAMS_BACKFILL, opt-in) ────────────────────────────────
