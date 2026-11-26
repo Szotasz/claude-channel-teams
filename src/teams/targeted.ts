@@ -1,4 +1,5 @@
 import { connectorRequestWithData, type ConversationReference, type TurnContext } from './sdk.js'
+import { withSendRetry } from './sendRetry.js'
 import { isPersonalReference, type ConversationRefStore } from './conversationRefs.js'
 
 /** Bot Connector URL that creates a message only its recipient sees (Teams targeted message). */
@@ -53,14 +54,16 @@ export async function postTargetedActivity(
   await adapter.continueConversation(appId, ref, async ctx => {
     const serviceUrl = String(ref.serviceUrl ?? '')
     if (!serviceUrl) throw new Error('no service URL')
-    const res = await connectorRequestWithData(ctx, {
-      url: targetedActivityUrl(serviceUrl, String(ref.conversation!.id)),
-      method: 'POST',
-      data: body,
+    // A failed status is thrown with `status`, so withSendRetry retries 408, 429 and 5xx like every send.
+    const res = await withSendRetry('targeted', async () => {
+      const r = await connectorRequestWithData(ctx, {
+        url: targetedActivityUrl(serviceUrl, String(ref.conversation!.id)),
+        method: 'POST',
+        data: body,
+      })
+      if (r.status < 200 || r.status > 299) throw Object.assign(new Error(`targeted send failed (HTTP ${r.status})`), { status: r.status })
+      return r
     })
-    if (res.status < 200 || res.status > 299) {
-      throw new Error(`targeted send failed (HTTP ${res.status})`)
-    }
     bodyText = typeof res.data === 'string' ? res.data : res.data == null ? undefined : JSON.stringify(res.data)
   })
   return bodyText
