@@ -160,9 +160,10 @@ claimed, so it does not exist while the feature is off.
 - There is no welcome after a reinstall, an upgrade, a restart or a changed
   `TEAMS_WELCOME_TEXT`. To welcome a conversation again by hand, remove its
   id from the file.
-- A file that is not this state (corrupt, another format) is left as it is,
-  and no conversation is welcomed until it is fixed; it is never replaced by
-  an empty one, which would welcome everybody again.
+- A file that is not this state (corrupt, another format, or a link whose
+  target is missing) is left as it is, and no conversation is welcomed until
+  it is fixed; it is never replaced by an empty one, which would welcome
+  everybody again.
 
 Limits, on purpose:
 

@@ -6,7 +6,19 @@
 // The fs module object itself: the one test that stands in for renameSync replaces the function on it.
 import fs from 'node:fs'
 import { afterEach, describe, expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'fs'
 import { tmpdir } from 'os'
 import { basename, dirname, join } from 'path'
 
@@ -150,6 +162,18 @@ describe('createWelcomeStore', () => {
     expect(stored(file)).toEqual({ version: 1, conversations: ['a:p1'] })
     expect(readdirSync(dirname(file)).sort()).toEqual(['welcome-state.json', 'welcome-state.json.tmp'])
     expect(readFileSync(leftover, 'utf8')).toBe('left over')
+  })
+
+  test('a link to a missing file is not missing state', () => {
+    // Reading through a link whose target is gone (a moved or unmounted state file) fails with ENOENT too. The name
+    // is there, so it is not an empty store: the claim throws, and the link is left as it was, not replaced.
+    const file = stateFile()
+    const target = join(dirname(file), 'moved-state.json')
+    symlinkSync(target, file)
+    expect(() => createWelcomeStore(file).claim('a:p1')).toThrow()
+    expect(lstatSync(file).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(file)).toBe(target)
+    expect(readdirSync(dirname(file))).toEqual([basename(file)])
   })
 
   test('write failure does not authorize send', () => {

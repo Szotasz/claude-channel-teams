@@ -49,8 +49,18 @@ function readConversations(path: string): string[] {
   try {
     text = fs.readFileSync(path, 'utf8')
   } catch (err) {
-    if ((err as { code?: unknown } | undefined | null)?.code === 'ENOENT') return []
-    throw err
+    if ((err as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw err
+    // A link whose target is gone (a moved or unmounted state file) reads as ENOENT too, but the name is there:
+    // taking it for an empty store would replace the link and welcome every conversation again.
+    let entry = true
+    try {
+      fs.lstatSync(path)
+    } catch (lerr) {
+      if ((lerr as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw lerr
+      entry = false
+    }
+    if (entry) throw new Error('welcome state file is a link to a missing file')
+    return []
   }
   let parsed: unknown
   try {
