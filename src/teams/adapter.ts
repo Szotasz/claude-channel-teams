@@ -46,7 +46,7 @@ import { createSendTracker, withSendRetry } from './sendRetry.js'
 // tracker: the module-level one counts the sends that shutdown waits for, and a lookup is not one (a lookup that
 // never answers held that count up, and with it shutdown, for its full wait).
 const backgroundLookups = createSendTracker()
-import type { Config } from '../config.js'
+import { DEFAULT_WELCOME_TEXT, type Config } from '../config.js'
 import type { Allowlist } from '../pairing/allowlist.js'
 import type { PendingStore } from '../pairing/pair.js'
 import type { PermissionRelay } from '../permission/relay.js'
@@ -54,6 +54,8 @@ import { PERMISSION_REPLY_RE } from '../permission/relay.js'
 import { isPersonalReference, type ConversationRefStore } from './conversationRefs.js'
 import type { ChannelRefStore } from './channelRefs.js'
 import { channelEventFrom, channelEventText } from './channelEvents.js'
+import { createWelcomeStore, type WelcomeStore } from './welcomeStore.js'
+import { join } from 'node:path'
 import type { TypingPump } from './typingPump.js'
 import type { Outbox } from './outbox.js'
 import type { SeenMessages } from './seenMessages.js'
@@ -606,6 +608,68 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
     }
   }
 
+  // The welcome state (TEAMS_WELCOME), `<stateDir>/welcome-state.json`. Made on the first turn that is eligible for
+  // a welcome: with the feature off, or while nobody installs the bot, that file is never touched.
+  let welcomeStore: WelcomeStore | undefined
+
+  /**
+   * The welcome message on installation (TEAMS_WELCOME), attempted at most once per conversation. It runs for an
+   * installation update or a conversation update only, and before any sender check: an installation has no sender
+   * to allowlist. It only sends: no event, no conversation reference, no allowlist or pairing change.
+   */
+  async function welcome(a: Activity, ctx: InboundTurn): Promise<void> {
+    const config = deps.config
+    // Opt-in, and only by exactly true: a config without the field (older test configs) is off.
+    if (config.welcome !== true || a.channelId !== 'msteams') return
+    // A: the bot was installed, or an existing installation was upgraded in place. Any other action (remove,
+    // remove-upgrade) is not an installation; the comparison is exact.
+    const installed = a.type === 'installationUpdate' && (a.action === 'add' || a.action === 'add-upgrade')
+    // B: a conversation update that adds the bot itself: a member whose id is exactly the recipient's. People being
+    // added, and a malformed list, are not an installation.
+    const recipientId: unknown = a.recipient?.id
+    const members: unknown = a.membersAdded
+    const botAdded = a.type === 'conversationUpdate' && typeof recipientId === 'string' && recipientId !== ''
+      && Array.isArray(members) && members.some(member => isPlainObject(member) && member.id === recipientId)
+    if (!installed && !botAdded) return
+    // The key is the whole conversation id as it arrived: a thread of a channel is a conversation of its own, and
+    // nothing is cut off, lower-cased or otherwise normalised.
+    const conversationId = a.conversation?.id
+    if (typeof conversationId !== 'string' || conversationId.trim() === '') return
+    // Where this is comes from conversation.conversationType alone. A 1:1 chat needs the welcome; a channel or a
+    // group chat needs the team flag as well. A missing or unknown type gets nothing: isGroup and the id shape do
+    // not make a conversation a shared one here.
+    const conversationType: unknown = a.conversation?.conversationType
+    const shared = conversationType === 'channel' || conversationType === 'groupChat'
+    if (conversationType !== 'personal' && !shared) return
+    if (shared && !(config.welcome === true && config.welcomeTeam === true)) return
+    // The tenant rule of channel and meeting events: only a non-empty string counts, in either place, and one that
+    // disagrees with the pinned tenant means no welcome. Both absent is allowed.
+    const rawConvTenant: unknown = a.conversation?.tenantId
+    const convTenant = typeof rawConvTenant === 'string' && rawConvTenant !== '' ? rawConvTenant : undefined
+    const dataTenant = isPlainObject(a.channelData) && isPlainObject(a.channelData.tenant)
+      && typeof a.channelData.tenant.id === 'string' && a.channelData.tenant.id !== '' ? a.channelData.tenant.id : undefined
+    const pinned = config.tenantId ? config.tenantId.toLowerCase() : undefined
+    if (pinned && [convTenant, dataTenant].some(t => t !== undefined && t.toLowerCase() !== pinned)) return
+    // makeEarlyAckTurn queues message turns only, so this turn keeps its live context. One that carries nothing but
+    // the activity has nowhere to send from, and claims nothing.
+    if (!('sendActivity' in ctx) || typeof ctx.sendActivity !== 'function') return
+    // Claimed before the send, and kept whatever the send does: the welcome is attempted once and never resent.
+    let claimed = false
+    try {
+      welcomeStore ??= createWelcomeStore(join(config.stateDir, 'welcome-state.json'))
+      claimed = welcomeStore.claim(conversationId)
+    } catch {
+      process.stderr.write('teams channel: welcome failed\n')
+      return
+    }
+    if (!claimed) return
+    try {
+      await ctx.sendActivity(asActivity({ type: 'message', text: config.welcomeText ?? DEFAULT_WELCOME_TEXT, textFormat: 'plain' }))
+    } catch {
+      process.stderr.write('teams channel: welcome failed\n')
+    }
+  }
+
   async function turn(ctx: InboundTurn, invoke: InvokeState) {
     const a = ctx.activity
     // Diagnostic: log every inbound so we know what arrived.
@@ -754,6 +818,9 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
       await answer(invoke, respondEmptyInvoke)
       return
     }
+    // Welcome on installation, before the channel-event detection and the drop of other non-message activities.
+    // Whatever it does, the turn goes on: a conversation update that also is a channel event still delivers it.
+    if (a.type === 'installationUpdate' || a.type === 'conversationUpdate') await welcome(a, ctx)
     const channelEvent = channelEventFrom(a)
     if (channelEvent) {
       if (!deps.channelEvents) return

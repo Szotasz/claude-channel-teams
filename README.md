@@ -88,6 +88,90 @@ The threat model and hardening guidance live in
   channel notifications (prompt-injection fence in the SKILL.md
   front-matter).
 
+## Welcome on installation (opt-in)
+
+When Teams installs the bot for a person, adds it to a team or adds it to a
+group chat, the plugin can post one welcome message in that conversation. Off
+by default.
+
+| Env var | Default | Meaning |
+| --- | --- | --- |
+| `TEAMS_WELCOME` | off | `1` / `true` turns the welcome on, for personal (1:1) chats |
+| `TEAMS_WELCOME_TEAM` | off | `1` / `true` also welcomes in team channels and group chats; it counts only while `TEAMS_WELCOME` is on |
+| `TEAMS_WELCOME_TEXT` | built-in text | a custom welcome text |
+
+Each switch is on only for `1` or `true` (case-insensitive, surrounding
+whitespace ignored); anything else is off. `TEAMS_WELCOME_TEAM` on its own
+turns nothing on, and neither does setting a text.
+
+Raw single-line values, one `KEY=VALUE` per line, without quotes (quotes are
+kept as part of the value):
+
+```
+TEAMS_WELCOME=1
+TEAMS_WELCOME_TEAM=1
+TEAMS_WELCOME_TEXT=Hello! Send me a personal message to get started.
+```
+
+The built-in text, sent when `TEAMS_WELCOME_TEXT` is unset, empty or not
+usable, is exactly:
+
+> I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.
+
+A custom text is 1-200 characters (UTF-16 code units, so an emoji counts as
+two) without control characters, line breaks included. Surrounding whitespace
+is trimmed; nothing is escaped or converted, the text goes out as plain text.
+A text that breaks the rule is not used: the plugin writes one stderr line
+(`TEAMS_WELCOME_TEXT must be 1-200 characters without control characters;
+using the default welcome`) and sends the built-in text instead, with both
+switches left as they were set.
+
+What gets a welcome:
+
+- **Triggers**: Teams installing the bot (`installationUpdate` with action
+  `add` or `add-upgrade`), or adding the bot itself to a conversation (a
+  `conversationUpdate` whose `membersAdded` lists the bot). The message is
+  sent in that same turn, to that conversation.
+- **Scope**: taken from the conversation type only. `personal` needs
+  `TEAMS_WELCOME`; `channel` and `groupChat` need both switches. A
+  conversation of any other, or missing, type is not welcomed.
+- **Tenant**: a conversation that names (in `conversation.tenantId` or
+  `channelData.tenant.id`) a tenant other than the configured one is not
+  welcomed; one that names none is.
+- **Once per conversation**: keyed by the complete conversation id, so a
+  channel thread is a conversation of its own.
+
+The welcome is only a greeting. An installation has no sender to check, so
+it does not go through the allowlist gate, and it grants no access: the
+allowlist is not touched, no pairing code is created by the installation, and
+nothing is delivered to Claude. To pair, the person sends the bot a personal
+message, which starts the regular pairing flow, and the operator approves it
+with `/teams:access`. In a channel or group chat the welcome is a post that
+everyone in the conversation can read.
+
+State: `<stateDir>/welcome-state.json` (mode 0600) lists the conversation ids
+that were welcomed, and nothing else. It is created when the first welcome is
+claimed, so it does not exist while the feature is off.
+
+- The claim is written **before** the message is sent and kept whatever
+  happens next. A send that fails (one stderr line,
+  `teams channel: welcome failed`) or a crash right after the claim means
+  that conversation gets no welcome at all; nothing is re-sent automatically.
+- There is no welcome after a reinstall, an upgrade, a restart or a changed
+  `TEAMS_WELCOME_TEXT`. To welcome a conversation again by hand, remove its
+  id from the file.
+- A file that is not this state (corrupt, another format) is left as it is,
+  and no conversation is welcomed until it is fixed; it is never replaced by
+  an empty one, which would welcome everybody again.
+
+Limits, on purpose:
+
+- Exactly once cannot be promised across a local file and a remote send. The
+  guarantee is at most one send attempt per conversation, and one welcome
+  whenever that attempt succeeds.
+- One plugin process per state directory. Several processes sharing the
+  directory are not supported: there is no cross-process lock.
+
 ## Backfill of undelivered channel messages (opt-in)
 
 Teams sometimes does not deliver a channel message to the bot at all. With

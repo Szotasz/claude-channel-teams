@@ -42,6 +42,19 @@ export function parseAckText(raw: string | undefined): string | undefined | null
   return text
 }
 
+/**
+ * TEAMS_WELCOME_TEXT, by the rule of TEAMS_ACK_TEXT: outer whitespace trimmed, quotes kept as written, no escaping,
+ * interpolation or markdown conversion. undefined = unset (empty or whitespace), so DEFAULT_WELCOME_TEXT is used;
+ * null = more than 200 UTF-16 code units, or a C0 / C1 control character left after the trim.
+ */
+export function parseWelcomeText(raw: string | undefined): string | undefined | null {
+  return parseAckText(raw)
+}
+
+/** The welcome text when TEAMS_WELCOME_TEXT is unset, empty or invalid. */
+export const DEFAULT_WELCOME_TEXT =
+  'I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
+
 export function parseAckDelayMs(raw: string | undefined): number | null {
   const text = raw?.trim() ?? ''
   if (text === '') return 3000
@@ -359,6 +372,21 @@ export interface Config {
   ackText: string | undefined
   /** From TEAMS_ACK_DELAY_MS (0-10000, default 3000). */
   ackDelayMs: number
+  /**
+   * Whether a welcome message is sent when the bot is installed for a person (an installation update, or a
+   * conversation update that adds the bot). Off by default; env `TEAMS_WELCOME` ('1' or 'true'). Welcoming grants
+   * no access: nothing is added to the allowlist and no pairing code is created.
+   * See the README section "Welcome on installation (opt-in)".
+   */
+  welcome: boolean
+  /**
+   * Also welcome in team channels and group chats, where everyone in the conversation reads it. Off by default; env
+   * `TEAMS_WELCOME_TEAM` ('1' or 'true'). It counts only while TEAMS_WELCOME is on: with the welcome off there is
+   * no welcome anywhere, whatever this says.
+   */
+  welcomeTeam: boolean
+  /** From TEAMS_WELCOME_TEXT (1-200 characters without control characters); DEFAULT_WELCOME_TEXT when unset or invalid. */
+  welcomeText: string
   /**
    * Whether meeting start / end events are delivered to Claude.
    * From TEAMS_MEETING_EVENTS ('1' or 'true'); see docs/meeting-events.md.
@@ -692,6 +720,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     process.stderr.write('teams channel: TEAMS_ACK_DELAY_MS must be an integer from 0 to 10000; using 3000\n')
     ackDelayMs = 3000
   }
+  // The welcome stays on with a text that cannot be used: the built-in one is sent, with one line saying so.
+  const welcome = parseFlag(env.TEAMS_WELCOME)
+  let welcomeText = parseWelcomeText(env.TEAMS_WELCOME_TEXT)
+  if (welcomeText === null) {
+    process.stderr.write(
+      'teams channel: TEAMS_WELCOME_TEXT must be 1-200 characters without control characters; using the default welcome\n',
+    )
+    welcomeText = undefined
+  }
   let channelCreateTeams = parseTeamIds(env.TEAMS_CHANNEL_CREATE_TEAMS)
   if (channelCreateTeams === null) {
     process.stderr.write('teams channel: TEAMS_CHANNEL_CREATE_TEAMS has an invalid team id; create_channel stays off\n')
@@ -733,6 +770,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     threadHistory: parseFlag(env.TEAMS_THREAD_HISTORY),
     ackText,
     ackDelayMs,
+    welcome,
+    welcomeTeam: welcome && parseFlag(env.TEAMS_WELCOME_TEAM),
+    welcomeText: welcomeText ?? DEFAULT_WELCOME_TEXT,
     meetingEvents: parseFlag(env.TEAMS_MEETING_EVENTS),
     meetingConversations: parseIdList(env.TEAMS_MEETING_CONVERSATIONS),
     meetingTranscripts: parseFlag(env.TEAMS_MEETING_TRANSCRIPTS),
