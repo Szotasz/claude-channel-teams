@@ -24,7 +24,7 @@
  * reference, under any circumstance.
  */
 
-import type { ConversationReference } from 'botbuilder'
+import type { ConversationReference } from './sdk.js'
 
 export interface PairingDmDeps {
   /** Reply into an existing 1:1 reference. Ungated on purpose: the pairing DM is bot-initiated. */
