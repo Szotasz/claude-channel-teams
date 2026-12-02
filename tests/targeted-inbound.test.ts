@@ -3,7 +3,7 @@ import { stripComments } from './strip-comments'
 import { mkdtempSync, readFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { BotAdapter, TurnContext, type Activity } from 'botbuilder'
+import { BotAdapter, TurnContext, type Activity } from './helpers/sdk'
 
 import { channelEventMeta, makeTurnHandler } from '../src/teams/adapter'
 import { createAllowlist } from '../src/pairing/allowlist'
@@ -96,14 +96,24 @@ function setup(
   const posts: any[] = []
   const publicSends: any[] = []
   const edits: any[] = []
+  // The Agents SDK connector client: httpClient.request with the turn's service URL as its base URL (connectorRequest
+  // refuses any other origin); a non-2xx answer is thrown with `status`, as the SDK's HttpError does.
   const client = {
-    sendRequest: async (r: any) => {
-      posts.push(r)
-      return { status: opts.status ?? 200, bodyAsText: opts.body ?? JSON.stringify({ id: 'sent-1' }) }
+    httpClient: {
+      baseURL: 'https://smba.example.invalid/teams/',
+      request: async (r: any) => {
+        posts.push({ ...r, body: JSON.stringify(r.data) })
+        const status = opts.status ?? 200
+        if (status < 200 || status > 299) throw Object.assign(new Error(`Request failed with status ${status}`), { status })
+        const text = opts.body ?? JSON.stringify({ id: 'sent-1' })
+        let data: unknown = text
+        try { data = JSON.parse(text) } catch { /* a non-JSON body stays a string */ }
+        return { status, data }
+      },
     },
   }
   const adapter = {
-    continueConversationAsync: async (appId: string, _ref: any, logic: any) => {
+    continueConversation: async (appId: string, _ref: any, logic: any) => {
       await logic({
         adapter: { ConnectorClientKey: KEY },
         turnState: new Map([[KEY, client]]),
