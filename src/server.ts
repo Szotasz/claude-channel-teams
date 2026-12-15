@@ -1296,7 +1296,7 @@ const listener = startListener({
   ...(config.channelAttachments ? { sharedFiles: async (lookup, fromName) =>
     fetchSharedFiles(lookup, fromName, {
       getGraphToken: () => graphToken.getToken(),
-      getBotToken: () => inlineImageCredentials.getToken(),
+      getBotToken: () => inlineImageTokens.getAccessToken(BOT_FRAMEWORK_SCOPE),
       baseDir: config.receivedFilesDir,
       timeZone: config.timeZone,
       teamGroupIdCache: teamGroupIds,
