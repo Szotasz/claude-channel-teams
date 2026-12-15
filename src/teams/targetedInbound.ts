@@ -1,4 +1,4 @@
-import type { ConversationReference } from 'botbuilder'
+import type { ConversationReference } from './sdk.js'
 
 /** A targeted message expires after 24 hours. */
 export const TARGETED_TTL_MS = 24 * 60 * 60 * 1000

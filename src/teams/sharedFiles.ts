@@ -45,7 +45,7 @@
 
 import { mkdirSync, unlinkSync } from 'fs'
 import { join } from 'path'
-import type { Attachment } from 'botframework-schema'
+import type { Attachment } from './sdk.js'
 import {
   DOWNLOAD_TIMEOUT_MS,
   MAX_ATTACHMENT_BYTES,
