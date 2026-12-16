@@ -786,6 +786,9 @@ describe('welcome on installation', () => {
     })
     for (let i = 0; i < 200 && on.adapter.sent.length !== 1; i++) await Bun.sleep(5)
     expect(on.adapter.sent.length).toBe(1)
+    // The send can reach the adapter inside on.run() itself, before any microtask ran: let the event loop turn, so a
+    // handler that does not wait for the held send has ended by the check below.
+    await Bun.sleep(20)
     // The send is held, and the channel event is already delivered; the turn itself has not ended.
     expect(on.events).toEqual(expected)
     expect(finished).toBe(false)

@@ -247,6 +247,22 @@ describe('createWelcomeStore', () => {
     expect(readdirSync(dirname(file))).toEqual([basename(file)])
   })
 
+  test('a missing file whose entry cannot be checked is a read error', () => {
+    const file = stateFile()
+    // The read finds nothing (ENOENT); the check for a dangling link then fails with another code.
+    const realLstat = fs.lstatSync
+    fs.lstatSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+      if (p === file) throw Object.assign(new Error(`lstat refused for ${file}`), { code: 'EIO' })
+      return (realLstat as (...a: unknown[]) => unknown)(p, ...rest)
+    }) as typeof fs.lstatSync
+    try {
+      expect(stateError(() => createWelcomeStore(file).claim('a:p1'))).toBe('welcome state file cannot be read (EIO)')
+    } finally {
+      fs.lstatSync = realLstat
+    }
+    expect(fs.existsSync(file)).toBe(false)
+  })
+
   test('existing duplicates normalize on next addition', () => {
     const file = stateFile()
     const text = JSON.stringify({ version: 1, conversations: ['a:p2', 'a:p1', 'a:p2'], extra: 'kept until the next addition' })
