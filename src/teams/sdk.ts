@@ -42,8 +42,16 @@ export async function connectorRequest(
   ctx: { adapter: unknown; turnState: { get(key: unknown): unknown } },
   req: { method: string; url: string; data?: unknown },
 ): Promise<number> {
+  return (await connectorRequestWithData(ctx, req)).status
+}
+
+/** connectorRequest, with the response body too (the SDK HttpResponse data; undefined for an error status). */
+export async function connectorRequestWithData(
+  ctx: { adapter: unknown; turnState: { get(key: unknown): unknown } },
+  req: { method: string; url: string; data?: unknown },
+): Promise<{ status: number; data?: unknown }> {
   const key = (ctx.adapter as { ConnectorClientKey?: symbol } | undefined)?.ConnectorClientKey
-  const client = key ? (ctx.turnState.get(key) as { httpClient?: { baseURL?: string; request(c: unknown): Promise<{ status: number }> } } | undefined) : undefined
+  const client = key ? (ctx.turnState.get(key) as { httpClient?: { baseURL?: string; request(c: unknown): Promise<{ status: number; data?: unknown }> } } | undefined) : undefined
   if (!client?.httpClient) throw new Error('no connector client for this turn')
   // The SDK's HttpClient puts the bot's Bearer token on an absolute URL too, whatever its host. Only the origin the
   // client was built for (the turn's service URL) may get it (Dani's review on #60, S1).
@@ -60,10 +68,10 @@ export async function connectorRequest(
       url: req.url,
       ...(req.data !== undefined ? { data: req.data, headers: { 'Content-Type': 'application/json' } } : {}),
     })
-    return res.status
+    return { status: res.status, data: res.data }
   } catch (err) {
     const status = (err as { status?: unknown }).status
-    if (typeof status === 'number') return status
+    if (typeof status === 'number') return { status }
     throw err
   }
 }

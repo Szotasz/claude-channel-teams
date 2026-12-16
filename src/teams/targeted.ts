@@ -1,4 +1,4 @@
-import { connectorRequest, type ConversationReference, type TurnContext } from './sdk.js'
+import { connectorRequestWithData, type ConversationReference, type TurnContext } from './sdk.js'
 import { withSendRetry } from './sendRetry.js'
 import { isPersonalReference, type ConversationRefStore } from './conversationRefs.js'
 
@@ -40,23 +40,39 @@ export interface ContinueAdapter {
   ): Promise<void>
 }
 
+/**
+ * POST a prepared targeted activity through the turn's connector client, so the request is signed with the
+ * bot's credentials. Throws on a non-2xx answer; returns the response body text.
+ */
+export async function postTargetedActivity(
+  adapter: ContinueAdapter,
+  appId: string,
+  ref: Partial<ConversationReference>,
+  body: Record<string, unknown>,
+): Promise<string | undefined> {
+  let bodyText: string | undefined
+  await adapter.continueConversation(appId, ref, async ctx => {
+    const serviceUrl = String(ref.serviceUrl ?? '')
+    if (!serviceUrl) throw new Error('no service URL')
+    // A failed status is thrown with `status`, so withSendRetry retries 408, 429 and 5xx like every send.
+    const res = await withSendRetry('targeted', async () => {
+      const r = await connectorRequestWithData(ctx, {
+        url: targetedActivityUrl(serviceUrl, String(ref.conversation!.id)),
+        method: 'POST',
+        data: body,
+      })
+      if (r.status < 200 || r.status > 299) throw Object.assign(new Error(`targeted send failed (HTTP ${r.status})`), { status: r.status })
+      return r
+    })
+    bodyText = typeof res.data === 'string' ? res.data : res.data == null ? undefined : JSON.stringify(res.data)
+  })
+  return bodyText
+}
+
 /** Send a targeted message through the turn's connector client, so the request is signed with the bot's credentials. */
 export function createTargetedSender(adapter: ContinueAdapter, appId: string): TargetedSender {
   return async (ref, text) => {
-    const body = buildTargetedActivity(ref, text)
-    await adapter.continueConversation(appId, ref, async ctx => {
-      const serviceUrl = String(ref.serviceUrl ?? '')
-      if (!serviceUrl) throw new Error('no service URL')
-      // A failed status is thrown with `status`, so withSendRetry retries 408, 429 and 5xx like every send.
-      await withSendRetry('targeted', async () => {
-        const status = await connectorRequest(ctx, {
-          url: targetedActivityUrl(serviceUrl, String(ref.conversation!.id)),
-          method: 'POST',
-          data: body,
-        })
-        if (status < 200 || status > 299) throw Object.assign(new Error(`targeted send failed (HTTP ${status})`), { status })
-      })
-    })
+    await postTargetedActivity(adapter, appId, ref, buildTargetedActivity(ref, text))
   }
 }
 
