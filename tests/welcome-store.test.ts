@@ -22,7 +22,7 @@ import {
 import { tmpdir } from 'os'
 import { basename, dirname, join } from 'path'
 
-import { createWelcomeStore } from '../src/teams/welcomeStore'
+import { createWelcomeStore, WelcomeStateError } from '../src/teams/welcomeStore'
 
 // Every temp dir of the current test, removed after it.
 const tmpDirs: string[] = []
@@ -33,6 +33,25 @@ function stateFile(): string {
   return join(dir, 'welcome-state.json')
 }
 const stored = (file: string): unknown => JSON.parse(readFileSync(file, 'utf8'))
+
+/** Runs fn, which must throw a WelcomeStateError; returns its message, checked to hold no temp directory path. */
+function stateError(fn: () => unknown): string {
+  let caught: unknown
+  try {
+    fn()
+  } catch (err) {
+    caught = err
+  }
+  expect(caught).toBeInstanceOf(WelcomeStateError)
+  const err = caught as WelcomeStateError
+  expect(err.name).toBe('WelcomeStateError')
+  expect(err.message).not.toContain(tmpdir())
+  return err.message
+}
+
+const NOT_JSON = 'welcome state file is not valid JSON'
+const WRONG_SHAPE = 'welcome state file does not hold version 1 and a list of conversation ids'
+const BAD_ENTRY = 'welcome state file holds an entry that is not a conversation id'
 
 afterEach(() => {
   for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true })
@@ -112,24 +131,24 @@ describe('createWelcomeStore', () => {
   })
 
   test('invalid state is preserved', () => {
-    const files = [
-      '{not json',
-      '',
-      'null',
-      '{"version":2,"conversations":[]}',
-      '{"version":"1","conversations":[]}',
-      '[]',
-      '{"conversations":[]}',
-      '{"version":1,"conversations":{}}',
-      '{"version":1,"conversations":["a:p1",""]}',
-      '{"version":1,"conversations":["a:p1",5]}',
-      '{"version":1,"conversations":[null]}',
-      '{"version":1,"conversations":["a:p1","   "]}',
+    const files: Array<[string, string]> = [
+      ['{not json', NOT_JSON],
+      ['', NOT_JSON],
+      ['null', WRONG_SHAPE],
+      ['{"version":2,"conversations":[]}', WRONG_SHAPE],
+      ['{"version":"1","conversations":[]}', WRONG_SHAPE],
+      ['[]', WRONG_SHAPE],
+      ['{"conversations":[]}', WRONG_SHAPE],
+      ['{"version":1,"conversations":{}}', WRONG_SHAPE],
+      ['{"version":1,"conversations":["a:p1",""]}', BAD_ENTRY],
+      ['{"version":1,"conversations":["a:p1",5]}', BAD_ENTRY],
+      ['{"version":1,"conversations":[null]}', BAD_ENTRY],
+      ['{"version":1,"conversations":["a:p1","   "]}', BAD_ENTRY],
     ]
-    for (const text of files) {
+    for (const [text, message] of files) {
       const file = stateFile()
       writeFileSync(file, text)
-      expect(() => createWelcomeStore(file).claim('a:p1')).toThrow()
+      expect(stateError(() => createWelcomeStore(file).claim('a:p1'))).toBe(message)
       expect(readFileSync(file, 'utf8')).toBe(text)
       expect(readdirSync(dirname(file))).toEqual([basename(file)])
     }
@@ -142,7 +161,7 @@ describe('createWelcomeStore', () => {
       const bytes = readFileSync(file)
       chmodSync(file, 0o000)
       try {
-        expect(() => store.claim('a:p2')).toThrow()
+        expect(stateError(() => store.claim('a:p2'))).toBe('welcome state file cannot be read (EACCES)')
         expect(statSync(file).mode & 0o777).toBe(0o000)
         expect(readdirSync(dirname(file))).toEqual([basename(file)])
       } finally {
@@ -170,18 +189,25 @@ describe('createWelcomeStore', () => {
     const file = stateFile()
     const target = join(dirname(file), 'moved-state.json')
     symlinkSync(target, file)
-    expect(() => createWelcomeStore(file).claim('a:p1')).toThrow()
+    expect(stateError(() => createWelcomeStore(file).claim('a:p1'))).toBe('welcome state file is a link to a missing file')
     expect(lstatSync(file).isSymbolicLink()).toBe(true)
     expect(readlinkSync(file)).toBe(target)
     expect(readdirSync(dirname(file))).toEqual([basename(file)])
   })
 
   test('write failure does not authorize send', () => {
+    // A directory in place of the file: it cannot even be read, so nothing is claimed.
     const file = stateFile()
     mkdirSync(file)
-    expect(() => createWelcomeStore(file).claim('a:p1')).toThrow()
+    expect(stateError(() => createWelcomeStore(file).claim('a:p1'))).toBe('welcome state file cannot be read (EISDIR)')
     expect(readdirSync(dirname(file))).toEqual([basename(file)])
     expect(statSync(file).isDirectory()).toBe(true)
+    // A directory that is not there: the state reads as empty, and the write of the claim fails.
+    const inMissingDir = join(dirname(stateFile()), 'no-such-dir', 'welcome-state.json')
+    const message = stateError(() => createWelcomeStore(inMissingDir).claim('a:p1'))
+    expect(message.startsWith('welcome state file cannot be written (')).toBe(true)
+    expect(message).toBe('welcome state file cannot be written (ENOENT)')
+    expect(readdirSync(dirname(dirname(inMissingDir)))).toEqual([])
   })
 
   test('rename failure preserves original state', () => {
@@ -194,15 +220,29 @@ describe('createWelcomeStore', () => {
     const renamed: string[] = []
     fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
       renamed.push(String(to))
-      if (to === file) throw new Error('rename refused')
+      if (to === file) throw Object.assign(new Error('x'), { code: 'EXDEV' })
       return realRename(from, to)
     }) as typeof fs.renameSync
     try {
-      expect(() => createWelcomeStore(file).claim('a:p2')).toThrow()
+      const message = stateError(() => createWelcomeStore(file).claim('a:p2'))
+      expect(message.startsWith('welcome state file cannot be written (')).toBe(true)
+      expect(message).toBe('welcome state file cannot be written (EXDEV)')
     } finally {
       fs.renameSync = realRename
     }
     expect(renamed).toEqual([file])
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readdirSync(dirname(file))).toEqual([basename(file)])
+    // A stand-in error without a code: the message says so, and carries nothing from the error itself.
+    fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+      if (to === file) throw new Error(`rename refused for ${file}`)
+      return realRename(from, to)
+    }) as typeof fs.renameSync
+    try {
+      expect(stateError(() => createWelcomeStore(file).claim('a:p2'))).toBe('welcome state file cannot be written (unknown error)')
+    } finally {
+      fs.renameSync = realRename
+    }
     expect(readFileSync(file, 'utf8')).toBe(before)
     expect(readdirSync(dirname(file))).toEqual([basename(file)])
   })

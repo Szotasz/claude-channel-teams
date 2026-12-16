@@ -40,7 +40,7 @@ import {
   type ConversationReference,
 } from './sdk.js'
 import { isFeedbackInvoke, parseFeedback, feedbackEventText } from './feedback.js'
-import { createSendTracker, withSendRetry } from './sendRetry.js'
+import { createSendTracker, errorStatus, withSendRetry } from './sendRetry.js'
 
 // The team-details lookup below runs in the background and is never awaited. It keeps the retry, but on its own
 // tracker: the module-level one counts the sends that shutdown waits for, and a lookup is not one (a lookup that
@@ -54,7 +54,7 @@ import { PERMISSION_REPLY_RE } from '../permission/relay.js'
 import { isPersonalReference, type ConversationRefStore } from './conversationRefs.js'
 import type { ChannelRefStore } from './channelRefs.js'
 import { channelEventFrom, channelEventText } from './channelEvents.js'
-import { createWelcomeStore, type WelcomeStore } from './welcomeStore.js'
+import { createWelcomeStore, WelcomeStateError, type WelcomeStore } from './welcomeStore.js'
 import { join } from 'node:path'
 import type { TypingPump } from './typingPump.js'
 import type { Outbox } from './outbox.js'
@@ -586,9 +586,12 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
   // it, the early drops and a throw included, gets 'Not allowed.' here.
   const handle = async function answeredTurn(ctx: InboundTurn) {
     const invoke = { answered: false, ctx: invokeContext(ctx) }
+    const later: Promise<void>[] = []
     try {
-      await turn(ctx, invoke)
+      await turn(ctx, invoke, later)
     } finally {
+      // The welcome is awaited before the turn ends, while the turn's context is still live.
+      await Promise.allSettled(later)
       const card = cardActionFrom(ctx.activity)
       if (card && card.kind !== 'submit' && !invoke.answered) await answer(invoke, c => respondToCardInvoke(c, 'Not allowed.'))
       // Any task/* invoke, also one this code does not know, gets a task-format answer.
@@ -622,9 +625,13 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
   let welcomeStore: WelcomeStore | undefined
 
   /**
-   * The welcome message on installation (TEAMS_WELCOME), attempted at most once per conversation. It runs for an
-   * installation update or a conversation update only, and before any sender check: an installation has no sender
-   * to allowlist. It only sends: no event, no conversation reference, no allowlist or pairing change.
+   * The welcome message on installation (TEAMS_WELCOME). It runs for an installation update or a conversation
+   * update only, and before any sender check: an installation has no sender to allowlist. It only sends: no event,
+   * no conversation reference, no allowlist or pairing change. The claim is made once per conversation and its one
+   * send is retried on transient errors by withSendRetry; a retry after a timeout whose message did arrive can show
+   * the welcome twice, and a send that still fails, or a crash after the claim, means no welcome. A broken state
+   * file is logged by its WelcomeStateError message, which carries no input (no path, id or file content).
+   * It never rejects.
    */
   async function welcome(a: Activity, ctx: InboundTurn): Promise<void> {
     const config = deps.config
@@ -662,24 +669,27 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
     // makeEarlyAckTurn queues message turns only, so this turn keeps its live context. One that carries nothing but
     // the activity has nowhere to send from, and claims nothing.
     if (!('sendActivity' in ctx) || typeof ctx.sendActivity !== 'function') return
-    // Claimed before the send, and kept whatever the send does: the welcome is attempted once and never resent.
+    // Claimed once, before the first attempt, and kept whatever the send does: the welcome is never resent by a
+    // later turn; only withSendRetry repeats the one send on a transient error.
     let claimed = false
     try {
       welcomeStore ??= createWelcomeStore(join(config.stateDir, 'welcome-state.json'))
       claimed = welcomeStore.claim(conversationId)
-    } catch {
-      process.stderr.write('teams channel: welcome failed\n')
+    } catch (err) {
+      process.stderr.write(`teams channel: welcome failed: ${err instanceof WelcomeStateError ? err.message : 'unexpected state error'}\n`)
       return
     }
     if (!claimed) return
     try {
-      await ctx.sendActivity(asActivity({ type: 'message', text: config.welcomeText ?? DEFAULT_WELCOME_TEXT, textFormat: 'plain' }))
-    } catch {
-      process.stderr.write('teams channel: welcome failed\n')
+      const text = config.welcomeText ?? DEFAULT_WELCOME_TEXT
+      await withSendRetry('welcome', () => ctx.sendActivity(asActivity({ type: 'message', text, textFormat: 'plain' })))
+    } catch (err) {
+      const status = errorStatus(err)
+      process.stderr.write(`teams channel: welcome failed: send error${typeof status === 'number' ? ` (HTTP ${status})` : ''}\n`)
     }
   }
 
-  async function turn(ctx: InboundTurn, invoke: InvokeState) {
+  async function turn(ctx: InboundTurn, invoke: InvokeState, later: Promise<void>[]) {
     const a = ctx.activity
     // Diagnostic: log every inbound so we know what arrived.
     process.stderr.write(
@@ -828,8 +838,9 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
       return
     }
     // Welcome on installation, before the channel-event detection and the drop of other non-message activities.
-    // Whatever it does, the turn goes on: a conversation update that also is a channel event still delivers it.
-    if (a.type === 'installationUpdate' || a.type === 'conversationUpdate') await welcome(a, ctx)
+    // The welcome runs beside the rest of the turn (answeredTurn awaits it before the turn ends): a channel event on
+    // the same update is delivered without waiting for the send, and whatever the welcome does, the turn goes on.
+    if (a.type === 'installationUpdate' || a.type === 'conversationUpdate') later.push(welcome(a, ctx))
     const channelEvent = channelEventFrom(a)
     if (channelEvent) {
       if (!deps.channelEvents) return

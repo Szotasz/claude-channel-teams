@@ -131,7 +131,8 @@ What gets a welcome:
 - **Triggers**: Teams installing the bot (`installationUpdate` with action
   `add` or `add-upgrade`), or adding the bot itself to a conversation (a
   `conversationUpdate` whose `membersAdded` lists the bot). The message is
-  sent in that same turn, to that conversation.
+  sent in that same turn, to that conversation, alongside the rest of the
+  turn: a channel event on the same update is not held up by it.
 - **Scope**: taken from the conversation type only. `personal` needs
   `TEAMS_WELCOME`; `channel` and `groupChat` need both switches. A
   conversation of any other, or missing, type is not welcomed.
@@ -154,22 +155,31 @@ that were welcomed, and nothing else. It is created when the first welcome is
 claimed, so it does not exist while the feature is off.
 
 - The claim is written **before** the message is sent and kept whatever
-  happens next. A send that fails (one stderr line,
-  `teams channel: welcome failed`) or a crash right after the claim means
-  that conversation gets no welcome at all; nothing is re-sent automatically.
+  happens next. The send is retried like the plugin's other outbound sends
+  (up to 3 attempts within 10 s, on 408, 412, 429 and 5xx except 501 and
+  505). A send that still fails (one stderr line,
+  `teams channel: welcome failed: send error`, with ` (HTTP <status>)` when
+  known) or a crash right after the claim means that conversation gets no
+  welcome at all; no later turn re-sends it.
 - There is no welcome after a reinstall, an upgrade, a restart or a changed
   `TEAMS_WELCOME_TEXT`. To welcome a conversation again by hand, remove its
   id from the file.
 - A file that is not this state (corrupt, another format, or a link whose
   target is missing) is left as it is, and no conversation is welcomed until
   it is fixed; it is never replaced by an empty one, which would welcome
-  everybody again.
+  everybody again. The stderr line names the cause, for example
+  `teams channel: welcome failed: welcome state file is not valid JSON`; it
+  never contains a path, a conversation id or file content.
 
 Limits, on purpose:
 
 - Exactly once cannot be promised across a local file and a remote send. The
-  guarantee is at most one send attempt per conversation, and one welcome
-  whenever that attempt succeeds.
+  claim is made once per conversation and its one send is retried on
+  transient errors. A retry after a timeout whose message did arrive can show
+  the welcome twice, and a send that still fails, or a crash after the claim,
+  means no welcome.
+- The file only grows, one id per welcomed conversation, and is rewritten
+  whole on each new claim, which is fine at the scale of real installations.
 - One plugin process per state directory. Several processes sharing the
   directory are not supported: there is no cross-process lock.
 

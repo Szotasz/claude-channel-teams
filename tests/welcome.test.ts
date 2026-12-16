@@ -10,7 +10,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { BotAdapter, TurnContext, type Activity } from './helpers/sdk'
@@ -26,8 +26,8 @@ const DEFAULT_TEXT =
 /** One event as the handler hands it to the session. */
 type SinkEvent = Parameters<ChannelEventSink>[0]
 
-/** The one line a failed welcome writes, with nothing added to it. */
-const FAILED = 'teams channel: welcome failed\n'
+/** The start of the one line a failed welcome writes; the cause follows it. */
+const FAILED = 'teams channel: welcome failed: '
 
 const TENANT_ID = '00000000-0000-4000-8000-000000000002'
 const FOREIGN_TENANT = 'ffffffff-0000-4000-8000-000000000009'
@@ -146,8 +146,12 @@ async function tapStderr(turn: () => Promise<void>): Promise<string> {
   return out
 }
 
-/** How many times the handler wrote the one welcome failure line. */
-const failures = (err: string): number => err.split(FAILED).length - 1
+/** How many welcome failure lines the handler wrote. */
+const failures = (err: string): number => err.split('\n').filter(line => line.startsWith(FAILED)).length
+
+/** The welcome failure lines the handler wrote, each with its line break. */
+const failureLines = (err: string): string[] =>
+  err.split('\n').filter(line => line.startsWith(FAILED)).map(line => `${line}\n`)
 
 interface SetupOptions {
   /** An existing state directory, to share the welcome state with another handler. A fresh one by default. */
@@ -602,7 +606,7 @@ describe('welcome on installation', () => {
   test('send failure consumes claim', async () => {
     const dir = tempDir()
     const failing = setup({ stateDir: dir, welcome: true, onSend: () => Promise.reject(new Error('the connector refused')) })
-    expect(failures(await failing.run(act()))).toBe(1)
+    expect(failureLines(await failing.run(act()))).toEqual(['teams channel: welcome failed: send error\n'])
     // A repeated installation, on the same handler and then on a new one over the same directory: no second attempt.
     expect(failures(await failing.run(act()))).toBe(0)
     const later = setup({ stateDir: dir, welcome: true })
@@ -617,17 +621,81 @@ describe('welcome on installation', () => {
     // A file that is not this state.
     const corrupt = setup({ welcome: true })
     writeFileSync(corrupt.stateFile, '{"version":1,"conversations":[')
-    expect(failures(await corrupt.run(act()))).toBe(1)
+    expect(failureLines(await corrupt.run(act()))).toEqual([
+      'teams channel: welcome failed: welcome state file is not valid JSON\n',
+    ])
     expect(corrupt.adapter.sent).toEqual([])
     expect(readFileSync(corrupt.stateFile, 'utf8')).toBe('{"version":1,"conversations":[')
     // A directory where the file should be.
     const dir = setup({ welcome: true })
     mkdirSync(dir.stateFile)
-    expect(failures(await dir.run(act()))).toBe(1)
+    expect(failureLines(await dir.run(act()))).toEqual([
+      'teams channel: welcome failed: welcome state file cannot be read (EISDIR)\n',
+    ])
     expect(dir.adapter.sent).toEqual([])
     expect(statSync(dir.stateFile).isDirectory()).toBe(true)
     expectNothingElse(corrupt)
     expectNothingElse(dir)
+  })
+
+  test('each broken state names its cause', async () => {
+    const cases: Array<[string, string]> = [
+      ['{"version":2,"conversations":[]}', 'welcome state file does not hold version 1 and a list of conversation ids'],
+      ['{"version":1,"conversations":[""]}', 'welcome state file holds an entry that is not a conversation id'],
+    ]
+    for (const [body, cause] of cases) {
+      const s = setup({ welcome: true })
+      writeFileSync(s.stateFile, body)
+      const err = await s.run(act())
+      expect(failureLines(err)).toEqual([`${FAILED}${cause}\n`])
+      expect(failureLines(err).some(line => line.includes(s.dir))).toBe(false)
+      expect(s.adapter.sent).toEqual([])
+      expect(readFileSync(s.stateFile, 'utf8')).toBe(body)
+      expectNothingElse(s)
+    }
+    // A link whose target is missing.
+    const link = setup({ welcome: true })
+    const target = join(link.dir, 'moved-away.json')
+    symlinkSync(target, link.stateFile)
+    const err = await link.run(act())
+    expect(failureLines(err)).toEqual([`${FAILED}welcome state file is a link to a missing file\n`])
+    expect(failureLines(err).some(line => line.includes(link.dir))).toBe(false)
+    expect(link.adapter.sent).toEqual([])
+    expect(lstatSync(link.stateFile).isSymbolicLink()).toBe(true)
+    expect(readlinkSync(link.stateFile)).toBe(target)
+    expect(existsSync(target)).toBe(false)
+    expectNothingElse(link)
+  })
+
+  test('a transient send error is retried once', async () => {
+    const dir = tempDir()
+    let calls = 0
+    const s = setup({
+      stateDir: dir,
+      welcome: true,
+      onSend: () => (++calls === 1 ? Promise.reject(Object.assign(new Error('busy'), { status: 503 })) : Promise.resolve()),
+    })
+    const err = await s.run(act())
+    // Both attempts reached the adapter; the second went through.
+    expect(s.adapter.sent.length).toBe(2)
+    expect(s.adapter.sent.every(a => a.text === DEFAULT_TEXT)).toBe(true)
+    expect(err).toContain('teams channel: welcome got HTTP 503, attempt 2/3')
+    expect(failures(err)).toBe(0)
+    expect(stored(s)).toEqual({ version: 1, conversations: [PERSONAL] })
+    // A repeated installation afterwards sends nothing more.
+    expect(failures(await s.run(act()))).toBe(0)
+    expect(s.adapter.sent.length).toBe(2)
+    expect(stored(s)).toEqual({ version: 1, conversations: [PERSONAL] })
+    expectNothingElse(s)
+  })
+
+  test('a non-retryable send error is not retried', async () => {
+    const s = setup({ welcome: true, onSend: () => Promise.reject(Object.assign(new Error('forbidden'), { status: 403 })) })
+    const err = await s.run(act())
+    expect(s.adapter.sent.length).toBe(1)
+    expect(failureLines(err)).toEqual(['teams channel: welcome failed: send error (HTTP 403)\n'])
+    expect(stored(s)).toEqual({ version: 1, conversations: [PERSONAL] })
+    expectNothingElse(s)
   })
 
   test('normal message after install still flows', async () => {
@@ -691,5 +759,40 @@ describe('welcome on installation', () => {
     expect(off.events).toEqual(on.events)
     expect(off.refs.size()).toBe(0)
     expect(off.calls).toEqual([])
+  })
+
+  test('the channel event does not wait for the welcome send', async () => {
+    let release!: () => void
+    const held = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const settings = { welcomeTeam: true, channelEvents: true, channelEventTeams: new Set([TEAM]) }
+    const on = setup({ ...settings, welcome: true, onSend: () => held })
+    const expected: SinkEvent[] = [
+      {
+        text: '[Channel created] Project X (team Example Team)',
+        conversationId: CHANNEL,
+        aadObjectId: '',
+        tenantId: TENANT_ID,
+        fromName: '',
+        ts: '2026-11-29T10:00:00.000Z',
+        channelEvent: { kind: 'created', channelId: CHANNEL, channelName: 'Project X', teamId: TEAM },
+      },
+    ]
+    let finished = false
+    const done = on.run(channelCreated())
+    done.then(() => {
+      finished = true
+    })
+    for (let i = 0; i < 200 && on.adapter.sent.length !== 1; i++) await Bun.sleep(5)
+    expect(on.adapter.sent.length).toBe(1)
+    // The send is held, and the channel event is already delivered; the turn itself has not ended.
+    expect(on.events).toEqual(expected)
+    expect(finished).toBe(false)
+    release()
+    await done
+    expect(finished).toBe(true)
+    expect(on.events).toEqual(expected)
+    expect(on.adapter.sent.length).toBe(1)
   })
 })

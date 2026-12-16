@@ -10,11 +10,17 @@
  * created twice) see each other's claims, with no asynchronous read-modify-write race between them. The claim is
  * taken BEFORE the message is sent and kept whatever the send does: a failed send, or a process that dies in
  * between, leaves the conversation claimed and the welcome is never resent. An atomic file and a remote send cannot
- * be one transaction, so the guarantee is at most one send attempt per conversation, and exactly one welcome
- * whenever that attempt succeeds.
+ * be one transaction: the claim is made once per conversation and its one send is retried on transient errors by
+ * withSendRetry (sendRetry.ts). A retry after a timeout whose message did arrive can show the welcome twice, and a
+ * send that still fails, or a crash after the claim, means no welcome.
  *
  * A file that cannot be read as this state (unreadable, not JSON, another shape) throws: it is never replaced with
- * an empty store, which would welcome every conversation again. The caller sends nothing then.
+ * an empty store, which would welcome every conversation again. The caller sends nothing then. Every failure to
+ * read or write the state throws a WelcomeStateError whose message is fixed text, at most followed by an error code
+ * in parentheses: it never carries input (no path, conversation id or file content), so it can be logged as is.
+ *
+ * The file only grows, one id per welcomed conversation, and is rewritten whole on each new claim, which is fine at
+ * the scale of real installations.
  *
  * Several plugin processes sharing one state directory are not supported: there is no cross-process lock.
  */
@@ -27,6 +33,20 @@ import fs from 'node:fs'
 export interface WelcomeStore {
   /** Records the conversation and returns true when this caller is the first to claim it; false when it is already recorded. */
   claim(conversationId: string): boolean
+}
+
+/** A welcome state that cannot be read or written. The message is fixed text, optionally with an error code. */
+export class WelcomeStateError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'WelcomeStateError'
+  }
+}
+
+/** The error's code when it looks like a Node error code (EISDIR, EXDEV, ...); never any other text from it. */
+function codeOf(err: unknown): string {
+  const code = (err as { code?: unknown } | undefined | null)?.code
+  return typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(code) ? code : 'unknown error'
 }
 
 type FileShape = { version: 1; conversations: string[] }
@@ -49,32 +69,32 @@ function readConversations(path: string): string[] {
   try {
     text = fs.readFileSync(path, 'utf8')
   } catch (err) {
-    if ((err as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw err
+    if ((err as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw new WelcomeStateError(`welcome state file cannot be read (${codeOf(err)})`)
     // A link whose target is gone (a moved or unmounted state file) reads as ENOENT too, but the name is there:
     // taking it for an empty store would replace the link and welcome every conversation again.
     let entry = true
     try {
       fs.lstatSync(path)
     } catch (lerr) {
-      if ((lerr as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw lerr
+      if ((lerr as { code?: unknown } | undefined | null)?.code !== 'ENOENT') throw new WelcomeStateError(`welcome state file cannot be read (${codeOf(lerr)})`)
       entry = false
     }
-    if (entry) throw new Error('welcome state file is a link to a missing file')
+    if (entry) throw new WelcomeStateError('welcome state file is a link to a missing file')
     return []
   }
   let parsed: unknown
   try {
     parsed = JSON.parse(text)
   } catch {
-    throw new Error('welcome state file is not valid JSON')
+    throw new WelcomeStateError('welcome state file is not valid JSON')
   }
   if (!isObject(parsed) || parsed.version !== 1 || !Array.isArray(parsed.conversations)) {
-    throw new Error('welcome state file does not hold version 1 and a list of conversation ids')
+    throw new WelcomeStateError('welcome state file does not hold version 1 and a list of conversation ids')
   }
   const conversations: unknown[] = parsed.conversations
   // One bad entry invalidates the whole file: dropping it could welcome that conversation a second time.
   if (!conversations.every(isConversationId)) {
-    throw new Error('welcome state file holds an entry that is not a conversation id')
+    throw new WelcomeStateError('welcome state file holds an entry that is not a conversation id')
   }
   const out: string[] = []
   const seen = new Set<string>()
@@ -130,7 +150,11 @@ export function createWelcomeStore(file: string): WelcomeStore {
       }
       const conversations = readConversations(file)
       if (conversations.includes(conversationId)) return false
-      save(file, [...conversations, conversationId])
+      try {
+        save(file, [...conversations, conversationId])
+      } catch (err) {
+        throw new WelcomeStateError(`welcome state file cannot be written (${codeOf(err)})`)
+      }
       return true
     },
   }
