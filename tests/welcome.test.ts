@@ -21,7 +21,7 @@ import { createConversationRefStore } from '../src/teams/conversationRefs'
 
 /** The built-in welcome text of src/config.ts, written out exactly. */
 const DEFAULT_TEXT =
-  'I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
+  'I am an AI assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
 
 /** One event as the handler hands it to the session. */
 type SinkEvent = Parameters<ChannelEventSink>[0]

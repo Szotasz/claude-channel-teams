@@ -116,7 +116,7 @@ TEAMS_WELCOME_TEXT=Hello! Send me a personal message to get started.
 The built-in text, sent when `TEAMS_WELCOME_TEXT` is unset, empty or not
 usable, is exactly:
 
-> I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.
+> I am an AI assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.
 
 A custom text is 1-200 characters (UTF-16 code units, so an emoji counts as
 two) without control characters, line breaks included. Surrounding whitespace

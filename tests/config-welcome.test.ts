@@ -14,7 +14,7 @@ import { DEFAULT_WELCOME_TEXT, loadConfig, parseAckText, parseFlag, parseWelcome
 
 /** The built-in text written out, so the exported constant is pinned to its exact characters. */
 const BUILT_IN =
-  'I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
+  'I am an AI assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
 
 const WARNING =
   'teams channel: TEAMS_WELCOME_TEXT must be 1-200 characters without control characters; using the default welcome\n'

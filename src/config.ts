@@ -53,7 +53,7 @@ export function parseWelcomeText(raw: string | undefined): string | undefined | 
 
 /** The welcome text when TEAMS_WELCOME_TEXT is unset, empty or invalid. */
 export const DEFAULT_WELCOME_TEXT =
-  'I am a coding assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
+  'I am an AI assistant bot. Send me a personal message to start pairing, then ask the operator to approve access with /teams:access.'
 
 export function parseAckDelayMs(raw: string | undefined): number | null {
   const text = raw?.trim() ?? ''
