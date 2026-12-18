@@ -402,4 +402,23 @@ describe('review round 1', () => {
     await tick()
     expect(updates).toHaveLength(0)
   })
+
+  test('a later sweep runs after an earlier one finished', async () => {
+    const t = tools()
+    const p = idOf(await t.createPoll({ ...base, closes_in_minutes: 5 }))
+    const q = idOf(await t.createPoll({ ...base, closes_in_minutes: 10 }))
+    clock = new Date('2026-01-01T10:06:00.000Z')
+    expect(await t.expireDue()).toBe(1)
+    clock = new Date('2026-01-01T10:11:00.000Z')
+    expect(await t.expireDue()).toBe(1)
+    expect(events.map(e => e.pollClosed)).toEqual([p, q])
+  })
+
+  test('closing a poll without a message id adds no update note', async () => {
+    sentId = undefined
+    const id = idOf(await tools().createPoll(base))
+    const out = await tools().closePoll({ poll_id: id })
+    expect(out).not.toContain('(the card could not be updated)')
+    expect(updates).toHaveLength(0)
+  })
 })

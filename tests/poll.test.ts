@@ -300,6 +300,17 @@ describe('state file', () => {
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   })
 
+  test('mode 0600 also under a umask that removes the owner write bit', () => {
+    const file = stateFile()
+    const umask = process.umask(0o277)
+    try {
+      createPollStore(file).create(input(), NOW)
+    } finally {
+      process.umask(umask)
+    }
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+  })
+
   test('a fresh store sees what another wrote', () => {
     const file = stateFile()
     const poll = createPollStore(file).create(input(), NOW)
