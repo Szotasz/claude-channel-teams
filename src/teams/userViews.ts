@@ -10,6 +10,7 @@
  */
 
 import { validateAdaptiveCard } from './cards.js'
+import { POLL_VERB } from './poll.js'
 
 export const USER_VIEW_VERB = 'teams-plugin-user-view'
 export const MAX_USER_CARDS = 60
@@ -27,8 +28,8 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-/** True when any key named `verb`, at any depth, has the reserved verb as its value. */
-export function usesReservedVerb(root: unknown): boolean {
+/** The reserved verb (USER_VIEW_VERB or POLL_VERB) that any key named `verb`, at any depth, has as its value; undefined if none. */
+export function reservedVerbIn(root: unknown): string | undefined {
   const stack: unknown[] = [root]
   while (stack.length > 0) {
     const v = stack.pop()
@@ -36,12 +37,17 @@ export function usesReservedVerb(root: unknown): boolean {
       stack.push(...v)
     } else if (isPlainObject(v)) {
       for (const [key, child] of Object.entries(v)) {
-        if (key === 'verb' && child === USER_VIEW_VERB) return true
+        if (key === 'verb' && (child === USER_VIEW_VERB || child === POLL_VERB)) return child
         stack.push(child)
       }
     }
   }
-  return false
+  return undefined
+}
+
+/** True when any key named `verb`, at any depth, has a reserved verb as its value. */
+export function usesReservedVerb(root: unknown): boolean {
+  return reservedVerbIn(root) !== undefined
 }
 
 const versionOk = (card: unknown) => {
@@ -55,7 +61,8 @@ export function validateUserCards(raw: unknown, baseCard: unknown): UserCard[] {
   if (raw.length > MAX_USER_CARDS) throw new Error(`user_cards can list at most ${MAX_USER_CARDS} people`)
   if (baseCard === undefined) throw new Error('user_cards needs card (the card everyone else sees)')
   if (!versionOk(baseCard)) throw new Error('card.version must be 1.4 or 1.5 when user_cards is set')
-  if (usesReservedVerb(baseCard)) throw new Error(`card uses the reserved verb ${USER_VIEW_VERB}`)
+  const baseVerb = reservedVerbIn(baseCard)
+  if (baseVerb !== undefined) throw new Error(`card uses the reserved verb ${baseVerb}`)
   const seen = new Set<string>()
   const out: UserCard[] = []
   raw.forEach((entry, i) => {
@@ -70,7 +77,8 @@ export function validateUserCards(raw: unknown, baseCard: unknown): UserCard[] {
     const checked = validateAdaptiveCard(entry.card)
     if (!checked.ok) throw new Error(`user_cards[${i}].card is invalid: ${checked.error}`)
     if (!versionOk(entry.card)) throw new Error(`user_cards[${i}].card.version must be 1.4 or 1.5`)
-    if (usesReservedVerb(entry.card)) throw new Error(`user_cards[${i}].card uses the reserved verb ${USER_VIEW_VERB}`)
+    const verb = reservedVerbIn(entry.card)
+    if (verb !== undefined) throw new Error(`user_cards[${i}].card uses the reserved verb ${verb}`)
     out.push({ aadObjectId: lower, card: entry.card as Record<string, unknown> })
   })
   return out

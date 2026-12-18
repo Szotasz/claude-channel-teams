@@ -359,3 +359,20 @@ export function pollResultText(poll: Poll): string {
   lines.push(poll.closed ? 'closed' : 'open')
   return lines.join('\n')
 }
+
+/** A poll button click: undefined when the activity is not an Action.Execute invoke with POLL_VERB;
+ *  null when it is, but its data is not {pollId: string, option: integer >= 0} or it was fired automatically
+ *  (value.trigger === 'automatic'); otherwise the vote. */
+export function pollVoteFrom(activity: { type?: string; name?: string; value?: unknown }): { pollId: string; option: number } | null | undefined {
+  if (activity.type !== 'invoke' || activity.name !== 'adaptiveCard/action') return undefined
+  if (!isObject(activity.value)) return undefined
+  const action = activity.value.action
+  if (!isObject(action) || action.type !== 'Action.Execute' || action.verb !== POLL_VERB) return undefined
+  if (activity.value.trigger === 'automatic') return null
+  const data = action.data
+  if (!isObject(data)) return null
+  const { pollId, option } = data
+  if (typeof pollId !== 'string' || pollId.length < 1 || pollId.length > 64) return null
+  if (typeof option !== 'number' || !Number.isSafeInteger(option) || option < 0) return null
+  return { pollId, option }
+}

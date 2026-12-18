@@ -32,7 +32,7 @@ import {
   validateMentions,
   type MemberLookup,
 } from './mentions.js'
-import { USER_VIEW_VERB, usesReservedVerb, validateUserCards, type UserCard } from './userViews.js'
+import { reservedVerbIn, validateUserCards, type UserCard } from './userViews.js'
 import type { SeenMessages } from './seenMessages.js'
 import { buildTargetedActivity, postTargetedActivity } from './targeted.js'
 import type { TargetedInbound } from './targetedInbound.js'
@@ -340,8 +340,10 @@ export function createReplySender(deps: ReplyDeps) {
     if (card !== undefined) {
       const checked = validateAdaptiveCard(card)
       if (!checked.ok) throw new Error(`invalid card: ${checked.error}`)
-      // A click on a button with this verb would be taken for a view refresh and never reach Claude.
-      if (usesReservedVerb(card)) throw new Error(`card uses the reserved verb ${USER_VIEW_VERB}`)
+      // A click on a button with a reserved verb is handled by the plugin (a view refresh or a poll vote) and never
+      // reaches Claude; a poll button in a card from Claude could also cast a vote under a misleading title.
+      const reserved = reservedVerbIn(card)
+      if (reserved !== undefined) throw new Error(`card uses the reserved verb ${reserved}`)
     }
     let outCard = card
     let views = 0

@@ -68,6 +68,7 @@ import { makeEarlyAckTurn, type ActivityTurn } from './earlyAck.js'
 import { buildDialogTask, cardActionFrom, cardActionText, dialogInvokeFrom, dialogSubmitText } from './cardAction.js'
 import { ADAPTIVE_CARD_CONTENT_TYPE } from './cards.js'
 import { userViewInvokeFrom } from './userViews.js'
+import { pollCard, pollVoteFrom, type PollStore } from './poll.js'
 import { meetingEventFrom, meetingEventText } from './meetingEvents.js'
 import { meetingFromInfo, type MeetingStore } from './meetingTranscripts.js'
 import { withHeldContext, type FilterDecision, type HeldMessages, type UnmentionedFilter } from './unmentionedFilter.js'
@@ -333,6 +334,8 @@ export interface AdapterDeps {
   knownUsers?: { set(aadObjectId: string, mri: string): void }
   /** User-specific views; a refresh invoke with the reserved verb is answered from here. Optional for tests. */
   userViews?: { cardFor(viewId: string, aadObjectId: string): Record<string, unknown> | undefined }
+  /** Poll votes; a click on a poll card button is recorded here, never sent to Claude. Optional for tests. */
+  polls?: Pick<PollStore, 'vote'>
   /** Whether meeting start / end events are delivered (TEAMS_MEETING_EVENTS). Optional so existing
    *  tests still wire. */
   meetingEvents?: boolean
@@ -989,6 +992,54 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
         } else {
           process.stderr.write('teams channel: user view refresh for an unknown view (restart or evicted)\n')
           await answerInvoke('Ignored.')
+        }
+        return
+      }
+      const vote = pollVoteFrom(a)
+      if (vote !== undefined) {
+        if (!deps.allowlist.isAllowed(aadObjectId)) {
+          process.stderr.write(`teams channel: drop poll vote from a sender not on the allowlist (${aadObjectId})\n`)
+          await answerInvoke('Not allowed.')
+          return
+        }
+        if (vote === null) {
+          await answerInvoke('Ignored.')
+          return
+        }
+        if (!deps.polls) {
+          await answerInvoke('This poll is no longer available.')
+          return
+        }
+        let result: ReturnType<Pick<PollStore, 'vote'>['vote']>
+        try {
+          result = deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '')
+        } catch {
+          process.stderr.write('teams channel: poll vote not recorded\n')
+          await answerInvoke('Not recorded.')
+          return
+        }
+        if (!result) {
+          await answerInvoke('This poll is no longer available.')
+          return
+        }
+        const shown = pollCard(result.poll)
+        await answer(invoke, c => respondWithCard(c, shown))
+        const reply = invokeContext(ctx)
+        const messageId = result.poll.messageId || (typeof a.replyToId === 'string' && a.replyToId ? a.replyToId : undefined)
+        if (result.recorded && reply && messageId) {
+          later.push(
+            (async () => {
+              try {
+                await reply.updateActivity(asActivity({
+                  type: 'message',
+                  id: messageId,
+                  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: shown }],
+                }))
+              } catch {
+                process.stderr.write('teams channel: poll card update failed\n')
+              }
+            })(),
+          )
         }
         return
       }
