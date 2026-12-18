@@ -48,5 +48,8 @@ A file that cannot be read stops the poll tools and the votes: they answer with 
 - Several plugin processes on one state directory are not supported. There is no cross-process lock.
 - An expiry that falls while the plugin is not running is handled at the next check after it starts.
 - If the plugin stops between closing a poll and sending the event, that event is not sent again.
+- A vote counts only in the conversation the poll was posted to; a click on a copy of the card elsewhere is answered "This poll is no longer available."
+- A vote stays counted when its voter is later removed from the allowlist; that person's new clicks are refused.
+- Voter names are shown as Teams gives them; Adaptive Card text formatting in a name (for example a link) is rendered.
 
-Not measured against a live Teams: the card and invoke shapes follow the Microsoft Teams Universal Actions documentation.
+Not measured against a live Teams: the card and invoke shapes follow the Microsoft Teams Universal Actions documentation. Polls with more than six options are not measured on a live Teams client; some clients may show the extra buttons in an overflow menu.

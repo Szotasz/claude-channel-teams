@@ -64,7 +64,7 @@ const click = (pollId: string, data: Record<string, unknown> = {}, over: Record<
     ...over,
   })
 
-function setup(opts: { polls?: 'real' | 'none' | Pick<PollStore, 'vote'>; onPollVote?: (p: Poll) => void } = {}) {
+function setup(opts: { polls?: 'real' | 'none' | Pick<PollStore, 'vote' | 'get'>; onPollVote?: (p: Poll) => void } = {}) {
   const voted: Poll[] = []
   const dir = tempDir('cct-poll-')
   const allowlist = createAllowlist(join(dir, 'allowlist.json'))
@@ -191,6 +191,53 @@ describe('adapter: poll votes', () => {
     await t.run(click(t.id))
     expect(answerBody(t).value).toBe('This poll is no longer available.')
     expect(t.events).toEqual([])
+  })
+
+  test('a vote from another conversation is refused', async () => {
+    const t = setup()
+    await t.run(click(t.id, { option: 0 }, { conversation: { id: 'conv-other', tenantId: TENANT } }))
+    const body = answerBody(t)
+    expect(body.type).toBe('application/vnd.microsoft.activity.message')
+    expect(body.value).toBe('This poll is no longer available.')
+    expect(Object.values(t.store.get(t.id)!.votes)).toEqual([])
+    expect(t.voted).toEqual([])
+    expect(t.events).toEqual([])
+  })
+
+  test('a vote from a thread of the same channel counts', async () => {
+    const t = setup()
+    await t.run(click(t.id, { option: 0 }, { conversation: { id: 'conv-abc;messageid=123', tenantId: TENANT } }))
+    const poll = t.store.get(t.id)!
+    expect(poll.votes[SENDER]).toEqual({ option: 0, name: 'Test User' })
+    expect(t.voted.length).toBe(1)
+    const body = answerBody(t)
+    expect(body.type).toBe(CT)
+    expect(body.value).toEqual(pollCard(poll))
+  })
+
+  test('an option out of range is not recorded', async () => {
+    const t = setup()
+    await t.run(click(t.id, { option: 5 }))
+    // The store throws on an out-of-range option and the handler catches it: 'Not recorded.'
+    const body = answerBody(t)
+    expect(body.type).toBe('application/vnd.microsoft.activity.message')
+    expect(body.value).toBe('Not recorded.')
+    expect(Object.values(t.store.get(t.id)!.votes)).toEqual([])
+    expect(t.voted).toEqual([])
+  })
+
+  test('a sender not on the allowlist is refused before the payload is checked', async () => {
+    const t = setup()
+    const other = act({
+      from: { id: 'user-3', name: 'Other', aadObjectId: OTHER },
+      value: { action: { type: 'Action.Execute', verb: POLL_VERB, data: { pollId: t.id, option: 'x' } } },
+    })
+    await t.run(other)
+    const body = answerBody(t)
+    expect(body.type).toBe('application/vnd.microsoft.activity.message')
+    expect(body.value).toBe('Not allowed.')
+    expect(Object.values(t.store.get(t.id)!.votes)).toEqual([])
+    expect(t.voted).toEqual([])
   })
 
   test('a closed poll answers the closed card and records nothing', async () => {

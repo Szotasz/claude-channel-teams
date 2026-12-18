@@ -290,7 +290,7 @@ describe('state file', () => {
     const store = createPollStore(file)
     expect(store.get('0123456789abcdef')).toBeUndefined()
     expect(store.due(NOW)).toEqual([])
-    const umask = process.umask(0o077)
+    const umask = process.umask(0o000)
     try {
       store.create(input(), NOW)
     } finally {
@@ -366,5 +366,10 @@ describe('card', () => {
     const poll = base({ votes: { [A]: { option: 0, name: 'Amy' }, [B]: { option: 0, name: 'Bob' } } })
     expect(pollResultText(poll)).toBe('Poll 0123456789abcdef "Lunch?"\n- Pizza: 2 (Amy, Bob)\n- Sushi: 0\nopen')
     expect(pollResultText({ ...poll, closed: true }).endsWith('\nclosed')).toBe(true)
+  })
+
+  test('the result text names an unnamed voter', () => {
+    const poll = base({ votes: { [A]: { option: 0, name: '' } } })
+    expect(pollResultText(poll)).toContain('(unnamed)')
   })
 })

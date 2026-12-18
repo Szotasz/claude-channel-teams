@@ -354,7 +354,7 @@ export function pollCard(poll: Poll): Record<string, unknown> {
 export function pollResultText(poll: Poll): string {
   const lines = [`Poll ${poll.id} "${poll.question}"`]
   for (const row of tally(poll)) {
-    lines.push(`- ${row.option}: ${row.count}${row.count > 0 ? ` (${row.names.join(', ')})` : ''}`)
+    lines.push(`- ${row.option}: ${row.count}${row.count > 0 ? ` (${row.names.map(n => (n === '' ? 'unnamed' : n)).join(', ')})` : ''}`)
   }
   lines.push(poll.closed ? 'closed' : 'open')
   return lines.join('\n')

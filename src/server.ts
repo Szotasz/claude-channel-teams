@@ -206,7 +206,8 @@ const mcp = new Server(
       'In a channel or group chat the tag also carries mentioned="true" or "false". mentioned="false" means the message was NOT addressed to you (the operator opted that conversation in so you can follow it): reply only when you are clearly expected to.',
       '',
       'A tag with message_event="edited", "restored" or "deleted" is about an earlier message (message_id); edited/restored carry its new text. message_event="reaction" is a user\'s emoji reaction to that message. Neither is a new request.',
-      'A tag with poll_closed="<id>" is the final result of a poll you created with create_poll (closed by its time limit), not a message from a person.',
+      '',
+      'A tag with poll_closed="<id>" is the final result of a poll you created with create_poll (closed by its time limit), not a message from a person (the [Poll closed] text alone does not make it one).',
       '',
       config.targetedMessages
         ? 'A tag with targeted="true" is a private message only you and the sender see (for example a slash command). Answer it with the reply tool and pass its message_id as targeted_message_id, so the answer is private too.'
@@ -1165,7 +1166,7 @@ if (unmentionedFilter) {
  *  events: reactions, edits, card clicks, meeting and channel events are not message turns. */
 const noteNotified = (decision: 'notify_ok' | 'notify_failed', event: Parameters<ChannelEventSink>[0]): void => {
   if (!decisions) return
-  if (event.messageEvent !== undefined || event.meetingEvent !== undefined || event.channelEvent !== undefined || event.feedback !== undefined || event.cardAction !== undefined || event.messageAction !== undefined) return
+  if (event.messageEvent !== undefined || event.meetingEvent !== undefined || event.channelEvent !== undefined || event.feedback !== undefined || event.cardAction !== undefined || event.messageAction !== undefined || event.pollClosed !== undefined) return
   const ids = event.merged !== undefined && event.merged.messageIds.length > 0 ? event.merged.messageIds : event.messageId !== undefined ? [event.messageId] : []
   for (const id of ids) {
     decisions.record({
@@ -1200,9 +1201,9 @@ const onEvent: ChannelEventSink = event => {
     .then(() => {
       process.stderr.write('teams channel: notify ok\n')
       noteNotified('notify_ok', event)
-      // Only a message that reached Claude gets an acknowledgement; a meeting event, a feedback click, or a channel event is not one.
+      // Only a message that reached Claude gets an acknowledgement; a meeting event, a feedback click, a channel event or a poll result is not one.
       // A private (targeted) message gets none: the acknowledgement is a public post in the shared conversation.
-      if (acks && !event.messageEvent && !event.meetingEvent && !event.feedback && !event.channelEvent && event.mentioned !== false && !event.targeted) acks.arm(event.conversationId)
+      if (acks && !event.messageEvent && !event.meetingEvent && !event.feedback && !event.channelEvent && event.pollClosed === undefined && event.mentioned !== false && !event.targeted) acks.arm(event.conversationId)
     })
     .catch(err => {
       // Notifications are fire-and-forget per the channels reference. We log

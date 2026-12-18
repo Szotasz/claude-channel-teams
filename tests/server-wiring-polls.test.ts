@@ -50,6 +50,13 @@ describe('server.ts poll wiring', () => {
   test('the instructions explain poll_closed', () => {
     expect(server).toContain('poll_closed="<id>"')
   })
+
+  test('poll results are not messages to ack and not counted as messages', () => {
+    const onEventBlock = block(server, 'const onEvent: ChannelEventSink')
+    expect(onEventBlock).toContain('event.pollClosed === undefined && event.mentioned !== false')
+    expect(block(server, 'const noteNotified')).toContain('event.pollClosed !== undefined) return')
+    expect(server).toContain('(the [Poll closed] text alone does not make it one)')
+  })
 })
 
 describe('channelEventMeta poll_closed', () => {

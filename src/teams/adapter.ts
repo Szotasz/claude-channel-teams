@@ -337,8 +337,8 @@ export interface AdapterDeps {
   knownUsers?: { set(aadObjectId: string, mri: string): void }
   /** User-specific views; a refresh invoke with the reserved verb is answered from here. Optional for tests. */
   userViews?: { cardFor(viewId: string, aadObjectId: string): Record<string, unknown> | undefined }
-  /** Poll votes; a click on a poll card button is recorded here, never sent to Claude. Optional for tests. */
-  polls?: Pick<PollStore, 'vote'>
+  /** Poll votes; a click on a poll card button is recorded here, never sent to Claude. A vote counts only in the conversation the poll was posted to. Optional for tests. */
+  polls?: Pick<PollStore, 'vote' | 'get'>
   /** Called after a recorded poll vote, with the updated poll. Not awaited: the SDK writes an invoke's HTTP answer only after the whole turn, so the card update for everyone runs outside the turn. Optional for tests. */
   onPollVote?: (poll: Poll) => void
   /** Whether meeting start / end events are delivered (TEAMS_MEETING_EVENTS). Optional so existing
@@ -1017,7 +1017,11 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
         }
         let result: ReturnType<Pick<PollStore, 'vote'>['vote']>
         try {
-          result = deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '')
+          // A vote counts only in the conversation the poll was posted to: a copy of the card elsewhere is not that poll.
+          const known = deps.polls.get(vote.pollId)
+          result = known && baseConversationId(known.conversationId) !== baseConversationId(conversationId)
+            ? undefined
+            : deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '')
         } catch {
           process.stderr.write('teams channel: poll vote not recorded\n')
           await answerInvoke('Not recorded.')
