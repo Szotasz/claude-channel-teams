@@ -32,7 +32,7 @@ import {
   validateMentions,
   type MemberLookup,
 } from './mentions.js'
-import { USER_VIEW_VERB, usesReservedVerb, validateUserCards, type UserCard } from './userViews.js'
+import { reservedVerbIn, validateUserCards, type UserCard } from './userViews.js'
 import type { SeenMessages } from './seenMessages.js'
 import { buildTargetedActivity, postTargetedActivity } from './targeted.js'
 import type { TargetedInbound } from './targetedInbound.js'
@@ -340,8 +340,10 @@ export function createReplySender(deps: ReplyDeps) {
     if (card !== undefined) {
       const checked = validateAdaptiveCard(card)
       if (!checked.ok) throw new Error(`invalid card: ${checked.error}`)
-      // A click on a button with this verb would be taken for a view refresh and never reach Claude.
-      if (usesReservedVerb(card)) throw new Error(`card uses the reserved verb ${USER_VIEW_VERB}`)
+      // A click on a button with a reserved verb is handled by the plugin (a view refresh or a poll vote) and never
+      // reaches Claude; a poll button in a card from Claude could also cast a vote under a misleading title.
+      const reserved = reservedVerbIn(card)
+      if (reserved !== undefined) throw new Error(`card uses the reserved verb ${reserved}`)
     }
     let outCard = card
     let views = 0
@@ -588,5 +590,30 @@ export function createReplySender(deps: ReplyDeps) {
     return id
   }
 
-  return { sendReply, editReply, react, assertAllowedConversation, assertPublicAllowed, sendStatus, sendAck }
+  /** Send a poll card (the plugin's own card: no validateAdaptiveCard, no reserved-verb check). Returns the sent id. */
+  async function sendPollCard(conversationId: string, card: Record<string, unknown>, isPublic?: boolean): Promise<string | undefined> {
+    assertPublicAllowed(conversationId, isPublic)
+    const { ref } = assertAllowedConversation(conversationId)
+    deps.typingPump?.stop(conversationId)
+    deps.acks?.cancel(conversationId) // a poll card answers the message: no acknowledgement placeholder after it
+    let sentId: string | undefined
+    await deps.adapter.continueConversation(deps.config.appId, asReference(ref), async turnContext => {
+      const activity = { type: 'message', attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }] }
+      const res = await withSendRetry('poll', () => turnContext.sendActivity(asActivity(activity)))
+      sentId = typeof res?.id === 'string' && res.id.length > 0 ? res.id : undefined
+    })
+    process.stderr.write(`teams channel: poll card sent conv=${conversationId}\n`)
+    return sentId
+  }
+
+  /** Replace the card of a poll message already sent (not a new post: no public check). */
+  async function updatePollCard(conversationId: string, messageId: string, card: Record<string, unknown>): Promise<void> {
+    const { ref } = assertAllowedConversation(conversationId)
+    await deps.adapter.continueConversation(deps.config.appId, asReference(ref), async turnContext => {
+      const activity = { type: 'message', id: messageId, attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }] }
+      await withSendRetry('poll-update', () => turnContext.updateActivity(asActivity(activity)))
+    })
+  }
+
+  return { sendReply, editReply, react, assertAllowedConversation, assertPublicAllowed, sendStatus, sendAck, sendPollCard, updatePollCard }
 }

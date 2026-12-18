@@ -68,6 +68,7 @@ import { makeEarlyAckTurn, type ActivityTurn } from './earlyAck.js'
 import { buildDialogTask, cardActionFrom, cardActionText, dialogInvokeFrom, dialogSubmitText } from './cardAction.js'
 import { ADAPTIVE_CARD_CONTENT_TYPE } from './cards.js'
 import { userViewInvokeFrom } from './userViews.js'
+import { pollCard, pollVoteFrom, type Poll, type PollStore } from './poll.js'
 import { meetingEventFrom, meetingEventText } from './meetingEvents.js'
 import { meetingFromInfo, type MeetingStore } from './meetingTranscripts.js'
 import { withHeldContext, type FilterDecision, type HeldMessages, type UnmentionedFilter } from './unmentionedFilter.js'
@@ -170,6 +171,8 @@ export type ChannelEventSink = (event: {
   backfilled?: boolean
   /** Shared conversation only: the message was a targeted (private) one. */
   targeted?: boolean
+  /** Set when the event is the final result of a poll this bot created (closed by its time limit). */
+  pollClosed?: string
 }) => void
 
 // The most mention names one event carries.
@@ -233,6 +236,7 @@ export function channelEventMeta(event: Parameters<ChannelEventSink>[0]): Record
     ...(event.feedback ? { feedback: event.feedback } : {}),
     ...(event.mentioned !== undefined ? { mentioned: event.mentioned ? 'true' : 'false' } : {}),
     ...(event.targeted ? { targeted: 'true' } : {}),
+    ...(event.pollClosed ? { poll_closed: event.pollClosed } : {}),
     ...(event.cardAction ? { card_action: event.cardAction.kind, ...(event.cardAction.verb ? { action_verb: event.cardAction.verb } : {}) } : {}),
     ...(event.isGroup !== undefined ? { is_group: String(event.isGroup) } : {}),
     ...(event.teamId !== undefined ? { team_id: event.teamId } : {}),
@@ -333,6 +337,10 @@ export interface AdapterDeps {
   knownUsers?: { set(aadObjectId: string, mri: string): void }
   /** User-specific views; a refresh invoke with the reserved verb is answered from here. Optional for tests. */
   userViews?: { cardFor(viewId: string, aadObjectId: string): Record<string, unknown> | undefined }
+  /** Poll votes; a click on a poll card button is recorded here, never sent to Claude. A vote counts only in the conversation the poll was posted to. Optional for tests. */
+  polls?: Pick<PollStore, 'vote' | 'get'>
+  /** Called after a recorded poll vote, with the updated poll. Not awaited: the SDK writes an invoke's HTTP answer only after the whole turn, so the card update for everyone runs outside the turn. Optional for tests. */
+  onPollVote?: (poll: Poll) => void
   /** Whether meeting start / end events are delivered (TEAMS_MEETING_EVENTS). Optional so existing
    *  tests still wire. */
   meetingEvents?: boolean
@@ -989,6 +997,50 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
         } else {
           process.stderr.write('teams channel: user view refresh for an unknown view (restart or evicted)\n')
           await answerInvoke('Ignored.')
+        }
+        return
+      }
+      const vote = pollVoteFrom(a)
+      if (vote !== undefined) {
+        if (!deps.allowlist.isAllowed(aadObjectId)) {
+          process.stderr.write(`teams channel: drop poll vote from a sender not on the allowlist (${aadObjectId})\n`)
+          await answerInvoke('Not allowed.')
+          return
+        }
+        if (vote === null) {
+          await answerInvoke('Ignored.')
+          return
+        }
+        if (!deps.polls) {
+          await answerInvoke('This poll is no longer available.')
+          return
+        }
+        let result: ReturnType<Pick<PollStore, 'vote'>['vote']>
+        try {
+          // A vote counts only in the conversation the poll was posted to: a copy of the card elsewhere is not that poll.
+          const known = deps.polls.get(vote.pollId)
+          result = known && baseConversationId(known.conversationId) !== baseConversationId(conversationId)
+            ? undefined
+            : deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '', new Date())
+        } catch {
+          process.stderr.write('teams channel: poll vote not recorded\n')
+          await answerInvoke('Not recorded.')
+          return
+        }
+        if (!result) {
+          await answerInvoke('This poll is no longer available.')
+          return
+        }
+        // Past its closing time the poll is closed for the clicker even before the sweep closes it.
+        const expired = !result.poll.closed && result.poll.closesAt !== undefined && Date.parse(result.poll.closesAt) <= Date.now()
+        const shown = pollCard(expired ? { ...result.poll, closed: true } : result.poll)
+        await answer(invoke, c => respondWithCard(c, shown))
+        if (result.recorded && deps.onPollVote) {
+          try {
+            deps.onPollVote(result.poll)
+          } catch {
+            process.stderr.write('teams channel: poll card update failed\n')
+          }
         }
         return
       }

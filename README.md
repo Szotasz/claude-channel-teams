@@ -35,6 +35,7 @@ through the same Teams thread.
   relayed to the primary allowlisted Teams conversation. The operator
   replies `yes <id>` or `no <id>` from Teams and the verdict is fed
   back to Claude.
+- **Polls**: the `create_poll` tool posts a poll card; allowlisted people vote with one click, the plugin counts the votes itself and tells Claude the result when the poll closes by time (docs/polls.md).
 
 ## Prerequisites
 
