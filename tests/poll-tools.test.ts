@@ -58,6 +58,12 @@ describe('createPoll', () => {
     for (const a of cardCalls[0]!.card.actions) expect(a.data.pollId).toBe(id)
   })
 
+  test('public is passed on to the sender, absent when not given', async () => {
+    await tools().createPoll({ ...base, public: true })
+    await tools().createPoll(base)
+    expect(cardCalls.map(c => c.isPublic)).toEqual([true, undefined])
+  })
+
   test('without a sent id the message is omitted', async () => {
     sentId = undefined
     const out = await tools().createPoll(base)
