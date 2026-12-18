@@ -171,6 +171,8 @@ export type ChannelEventSink = (event: {
   backfilled?: boolean
   /** Shared conversation only: the message was a targeted (private) one. */
   targeted?: boolean
+  /** Set when the event is the final result of a poll this bot created (closed by its time limit). */
+  pollClosed?: string
 }) => void
 
 // The most mention names one event carries.
@@ -234,6 +236,7 @@ export function channelEventMeta(event: Parameters<ChannelEventSink>[0]): Record
     ...(event.feedback ? { feedback: event.feedback } : {}),
     ...(event.mentioned !== undefined ? { mentioned: event.mentioned ? 'true' : 'false' } : {}),
     ...(event.targeted ? { targeted: 'true' } : {}),
+    ...(event.pollClosed ? { poll_closed: event.pollClosed } : {}),
     ...(event.cardAction ? { card_action: event.cardAction.kind, ...(event.cardAction.verb ? { action_verb: event.cardAction.verb } : {}) } : {}),
     ...(event.isGroup !== undefined ? { is_group: String(event.isGroup) } : {}),
     ...(event.teamId !== undefined ? { team_id: event.teamId } : {}),
