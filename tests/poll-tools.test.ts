@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPollStore, pollCard, type PollStore } from '../src/teams/poll.js'
@@ -13,18 +13,32 @@ let updates: { conv: string; id: string; card: Record<string, any> }[]
 let events: any[]
 let sendError: Error | undefined
 let updateError: Error | undefined
+let allowedError: Error | undefined
+let publicError: Error | undefined
 let sentId: string | undefined
+let holdUpdates = false
+let held: (() => void)[] = []
+let onSend: ((card: Record<string, any>) => void) | undefined
 let clock: Date
 
 const sender = {
   async sendPollCard(conv: string, card: Record<string, unknown>, isPublic?: boolean) {
     if (sendError) throw sendError
+    onSend?.(card)
     cardCalls.push({ conv, card, isPublic })
     return sentId
   },
   async updatePollCard(conv: string, id: string, card: Record<string, unknown>) {
     if (updateError) throw updateError
+    if (holdUpdates) await new Promise<void>(r => held.push(r))
     updates.push({ conv, id, card })
+  },
+  assertAllowedConversation(conv: string) {
+    if (allowedError) throw allowedError
+    return { conv }
+  },
+  assertPublicAllowed(_conv: string, _isPublic: boolean | undefined) {
+    if (publicError) throw publicError
   },
 }
 
@@ -41,6 +55,11 @@ beforeEach(() => {
   events = []
   sendError = undefined
   updateError = undefined
+  allowedError = undefined
+  publicError = undefined
+  holdUpdates = false
+  held = []
+  onSend = undefined
   sentId = 'm1'
   clock = new Date('2026-01-01T10:00:00.000Z')
 })
@@ -236,16 +255,151 @@ describe('voteRecorded', () => {
     expect(unhandled).toEqual([])
   })
 
-  test('does not read the store', async () => {
+  test('the update carries the store current state, not the snapshot', async () => {
     const poll = mk('m9')
+    store.vote(poll.id, 'aad-9', 1, 'Bob')
+    const t = createPollTools({ store, sender, onEvent: e => events.push(e), tenantId: 'tenant-1' })
+    // A stale snapshot: the update must still show the store's current state.
+    t.voteRecorded(poll)
+    await new Promise(r => setTimeout(r, 0))
+    expect(updates.length).toBe(1)
+    expect(updates[0]!.id).toBe('m9')
+    expect(updates[0]!.card).toEqual(pollCard(store.get(poll.id)!))
+  })
+})
+
+describe('review round 1', () => {
+  const tick = () => new Promise(r => setTimeout(r, 0))
+  async function releaseAll(): Promise<void> {
+    while (held.length) {
+      held.shift()!()
+      await tick()
+    }
+  }
+
+  test('close_poll during an expiry sweep sends no event for that poll', async () => {
+    const t = tools()
+    const p = idOf(await t.createPoll({ ...base, closes_in_minutes: 5 }))
+    const q = idOf(await t.createPoll({ ...base, closes_in_minutes: 5 }))
+    clock = new Date('2026-01-01T10:06:00.000Z')
+    holdUpdates = true
+    const sweep = t.expireDue()
+    await tick()
+    const closing = t.closePoll({ poll_id: q })
+    await tick()
+    for (let i = 0; i < 5; i++) {
+      await releaseAll()
+      await tick()
+    }
+    await closing
+    await sweep
+    expect(events.map(e => e.pollClosed)).toEqual([p])
+  })
+
+  test('overlapping sweeps send one event per poll', async () => {
+    const t = tools()
+    const p = idOf(await t.createPoll({ ...base, closes_in_minutes: 5 }))
+    const q = idOf(await t.createPoll({ ...base, closes_in_minutes: 5 }))
+    clock = new Date('2026-01-01T10:06:00.000Z')
+    holdUpdates = true
+    const s1 = t.expireDue()
+    await tick()
+    const s2 = await t.expireDue()
+    expect(s2).toBe(0)
+    for (let i = 0; i < 5; i++) {
+      await releaseAll()
+      await tick()
+    }
+    expect(await s1).toBe(2)
+    expect(events.map(e => e.pollClosed).sort()).toEqual([p, q].sort())
+  })
+
+  test('a slow vote update cannot overwrite the closed card', async () => {
+    const t = tools()
+    const id = idOf(await t.createPoll(base))
+    store.vote(id, 'aad-1', 0, 'Ann')
+    holdUpdates = true
+    t.voteRecorded(store.get(id)!)
+    await tick()
+    const closing = t.closePoll({ poll_id: id })
+    await tick()
+    // Newest held update first: the vote's update is the slow one and finishes last if it was already sent.
+    for (let i = 0; i < 5; i++) {
+      while (held.length) {
+        held.pop()!()
+        await tick()
+      }
+      await tick()
+    }
+    await closing
+    expect(updates).toHaveLength(2)
+    expect(updates[1]!.card).toEqual(pollCard(store.get(id)!))
+    expect(store.get(id)!.closed).toBe(true)
+    expect(updates[1]!.card.actions).toBeUndefined()
+  })
+
+  test('a vote update sends the current state, not the snapshot', async () => {
+    const t = tools()
+    const id = idOf(await t.createPoll(base))
+    const first = store.vote(id, 'aad-1', 0, 'Ann')!.poll
+    store.vote(id, 'aad-2', 1, 'Bob')
+    t.voteRecorded(first)
+    await tick()
+    await tick()
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.card).toEqual(pollCard(store.get(id)!))
+  })
+
+  test('a refused conversation stores no poll', async () => {
+    allowedError = new Error('Unknown conversation')
+    await expect(tools().createPoll(base)).rejects.toThrow('Unknown conversation')
+    expect(cardCalls).toHaveLength(0)
+    expect(existsSync(file)).toBe(false)
+  })
+
+  test('a refused public post stores no poll', async () => {
+    publicError = new Error('Public post not allowed')
+    await expect(tools().createPoll({ ...base, public: true })).rejects.toThrow('Public post not allowed')
+    expect(cardCalls).toHaveLength(0)
+    expect(existsSync(file)).toBe(false)
+  })
+
+  test('a failed setMessageId still reports the card as created', async () => {
     const t = createPollTools({
-      store: new Proxy({}, { get() { throw new Error('store used') } }) as any,
+      store: { ...store, setMessageId: () => {
+        throw new Error('disk')
+      } },
       sender,
       onEvent: e => events.push(e),
       tenantId: 'tenant-1',
+      now: () => clock,
     })
-    expect(() => t.voteRecorded(poll)).not.toThrow()
-    await new Promise(r => setTimeout(r, 0))
-    expect(updates.length).toBe(1)
+    const out = await t.createPoll(base)
+    expect(out).toContain('poll created (poll_id=')
+    expect(out).toContain('message_id=m1')
+    expect(out).toContain('(the message id could not be stored')
+    expect(cardCalls).toHaveLength(1)
+  })
+
+  test('a vote during the send updates the card once the message id is stored', async () => {
+    const t = tools()
+    onSend = card => {
+      store.vote(card.actions[0].data.pollId, 'aad-1', 0, 'Ann')
+    }
+    const out = await t.createPoll(base)
+    const id = idOf(out)
+    await tick()
+    await tick()
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.id).toBe('m1')
+    expect(updates[0]!.card).toEqual(pollCard(store.get(id)!))
+    expect(Object.keys(store.get(id)!.votes)).toHaveLength(1)
+  })
+
+  test('no extra update when nobody voted during the send', async () => {
+    await tools().createPoll(base)
+    await tick()
+    await tick()
+    expect(updates).toHaveLength(0)
   })
 })

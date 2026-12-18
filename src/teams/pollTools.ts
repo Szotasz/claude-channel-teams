@@ -9,6 +9,10 @@ export const MAX_CLOSE_MINUTES = 10080
 export interface PollToolDeps {
   store: PollStore
   sender: {
+    /** The reply tool's check: throws when the conversation is unknown or its stored sender is no longer allowlisted. */
+    assertAllowedConversation(conversationId: string): unknown
+    /** The reply tool's check: throws for a public post right after a private (targeted) inbound unless isPublic. */
+    assertPublicAllowed(conversationId: string, isPublic: boolean | undefined): void
     sendPollCard(conversationId: string, card: Record<string, unknown>, isPublic?: boolean): Promise<string | undefined>
     updatePollCard(conversationId: string, messageId: string, card: Record<string, unknown>): Promise<void>
   }
@@ -17,8 +21,37 @@ export interface PollToolDeps {
   now?: () => Date
 }
 
+type CardUpdate = 'updated' | 'nothing' | 'failed'
+
 export function createPollTools(deps: PollToolDeps) {
   const now = () => (deps.now ?? (() => new Date()))()
+
+  /** Card updates, per poll id, one after the other. */
+  const chains = new Map<string, Promise<CardUpdate>>()
+  let sweeping = false
+
+  /**
+   * Update the poll's card to the poll's CURRENT stored state, after every earlier update of the same poll has
+   * finished. The last update therefore always shows the latest state: a slow vote-time update cannot overwrite a
+   * newer tally or the closed card. 'nothing' when there is nothing to update (unknown poll, no message id yet);
+   * 'failed' on a store or send error. Never rejects.
+   */
+  function refreshCard(pollId: string): Promise<CardUpdate> {
+    const previous = chains.get(pollId) ?? Promise.resolve<CardUpdate>('nothing')
+    const next = previous
+      .then(async (): Promise<CardUpdate> => {
+        const poll = deps.store.get(pollId)
+        if (!poll?.messageId) return 'nothing'
+        await deps.sender.updatePollCard(poll.conversationId, poll.messageId, pollCard(poll))
+        return 'updated'
+      })
+      .catch((): CardUpdate => 'failed')
+    chains.set(pollId, next)
+    void next.then(() => {
+      if (chains.get(pollId) === next) chains.delete(pollId)
+    })
+    return next
+  }
 
   async function createPoll(args: Record<string, unknown>): Promise<string> {
     const conversationId = args.conversation_id
@@ -35,6 +68,11 @@ export function createPollTools(deps: PollToolDeps) {
     }
     const isPublic = args.public ?? undefined
     if (isPublic !== undefined && typeof isPublic !== 'boolean') throw new Error('public must be a boolean')
+
+    // The reply tool's outbound checks before anything is stored: a refused conversation leaves no poll behind and
+    // evicts no closed one.
+    deps.sender.assertPublicAllowed(conversationId, isPublic as boolean | undefined)
+    deps.sender.assertAllowedConversation(conversationId)
 
     const at = now()
     const poll = deps.store.create(
@@ -55,7 +93,17 @@ export function createPollTools(deps: PollToolDeps) {
       } catch {}
       throw err
     }
-    if (messageId) deps.store.setMessageId(poll.id, messageId)
+    if (messageId) {
+      let stored: Poll
+      try {
+        stored = deps.store.setMessageId(poll.id, messageId)
+      } catch {
+        // The card is out: report success, so the tool is not called again for a second card.
+        return `poll created (poll_id=${poll.id}, conv=${conversationId}, message_id=${messageId})\n(the message id could not be stored: the card will not update for everyone)`
+      }
+      // A vote that arrived between the send and setMessageId could not update the card for everyone yet.
+      if (Object.keys(stored.votes).length > 0) void refreshCard(poll.id)
+    }
     return `poll created (poll_id=${poll.id}, conv=${conversationId}${messageId ? `, message_id=${messageId}` : ''})`
   }
 
@@ -67,30 +115,26 @@ export function createPollTools(deps: PollToolDeps) {
     if (poll.closed) return `${pollResultText(poll)}\n(already closed)`
     const closed = deps.store.close(id)
     if (!closed) throw new Error('unknown poll_id')
-    let note = ''
-    if (closed.messageId) {
-      try {
-        await deps.sender.updatePollCard(closed.conversationId, closed.messageId, pollCard(closed))
-      } catch {
-        note = '\n(the card could not be updated)'
-      }
-    }
-    return pollResultText(closed) + note
+    const update = closed.messageId ? await refreshCard(id) : 'nothing'
+    return pollResultText(closed) + (update === 'failed' ? '\n(the card could not be updated)' : '')
   }
 
   async function expireDue(): Promise<number> {
+    // One sweep at a time: a sweep can outlast the one-minute timer while card updates retry.
+    if (sweeping) return 0
+    sweeping = true
     let count = 0
     try {
       for (const due of deps.store.due(now())) {
+        // Read again: close_poll (or this sweep's earlier awaits) may have closed it since due() ran. get and close
+        // are synchronous with nothing awaited in between, so no other close can slip in.
+        const current = deps.store.get(due.id)
+        if (!current || current.closed) continue
         const closed = deps.store.close(due.id)
         if (!closed) continue
         count++
-        if (closed.messageId) {
-          try {
-            await deps.sender.updatePollCard(closed.conversationId, closed.messageId, pollCard(closed))
-          } catch {
-            process.stderr.write('teams channel: poll card update failed\n')
-          }
+        if (closed.messageId && (await refreshCard(closed.id)) === 'failed') {
+          process.stderr.write('teams channel: poll card update failed\n')
         }
         deps.onEvent({
           text: '[Poll closed]\n' + pollResultText(closed),
@@ -104,22 +148,18 @@ export function createPollTools(deps: PollToolDeps) {
       }
     } catch {
       process.stderr.write('teams channel: poll expiry skipped (state unreadable)\n')
+    } finally {
+      sweeping = false
     }
     return count
   }
 
-  /** A vote was recorded: update the card for everyone, outside the inbound turn. Never throws, sends no event. */
+  /** A vote was recorded: update the card for everyone, outside the inbound turn, with the poll's current state.
+   *  Never throws, sends no event. */
   function voteRecorded(poll: Poll): void {
-    if (!poll.messageId) return
-    try {
-      deps.sender
-        .updatePollCard(poll.conversationId, poll.messageId, pollCard(poll))
-        .catch(() => {
-          process.stderr.write('teams channel: poll card update failed\n')
-        })
-    } catch {
-      process.stderr.write('teams channel: poll card update failed\n')
-    }
+    void refreshCard(poll.id).then(update => {
+      if (update === 'failed') process.stderr.write('teams channel: poll card update failed\n')
+    })
   }
 
   return { createPoll, closePoll, expireDue, voteRecorded }
