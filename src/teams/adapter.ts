@@ -1021,7 +1021,7 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
           const known = deps.polls.get(vote.pollId)
           result = known && baseConversationId(known.conversationId) !== baseConversationId(conversationId)
             ? undefined
-            : deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '')
+            : deps.polls.vote(vote.pollId, aadObjectId, vote.option, metaText(a.from?.name, 100) ?? '', new Date())
         } catch {
           process.stderr.write('teams channel: poll vote not recorded\n')
           await answerInvoke('Not recorded.')
@@ -1031,7 +1031,9 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
           await answerInvoke('This poll is no longer available.')
           return
         }
-        const shown = pollCard(result.poll)
+        // Past its closing time the poll is closed for the clicker even before the sweep closes it.
+        const expired = !result.poll.closed && result.poll.closesAt !== undefined && Date.parse(result.poll.closesAt) <= Date.now()
+        const shown = pollCard(expired ? { ...result.poll, closed: true } : result.poll)
         await answer(invoke, c => respondWithCard(c, shown))
         if (result.recorded && deps.onPollVote) {
           try {

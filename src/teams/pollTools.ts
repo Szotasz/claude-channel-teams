@@ -102,7 +102,7 @@ export function createPollTools(deps: PollToolDeps) {
         return `poll created (poll_id=${poll.id}, conv=${conversationId}, message_id=${messageId})\n(the message id could not be stored: the card will not update for everyone)`
       }
       // A vote that arrived between the send and setMessageId could not update the card for everyone yet.
-      if (Object.keys(stored.votes).length > 0) void refreshCard(poll.id)
+      if (Object.keys(stored.votes).length > 0) voteRecorded(stored)
     }
     return `poll created (poll_id=${poll.id}, conv=${conversationId}${messageId ? `, message_id=${messageId}` : ''})`
   }
@@ -112,7 +112,11 @@ export function createPollTools(deps: PollToolDeps) {
     if (typeof id !== 'string' || id.length === 0) throw new Error('close_poll requires a non-empty poll_id string')
     const poll = deps.store.get(id)
     if (!poll) throw new Error('unknown poll_id')
-    if (poll.closed) return `${pollResultText(poll)}\n(already closed)`
+    if (poll.closed) {
+      // A card update that failed at the first close gets another try.
+      const again = poll.messageId ? await refreshCard(id) : 'nothing'
+      return `${pollResultText(poll)}\n(already closed)` + (again === 'failed' ? '\n(the card could not be updated)' : '')
+    }
     const closed = deps.store.close(id)
     if (!closed) throw new Error('unknown poll_id')
     const update = closed.messageId ? await refreshCard(id) : 'nothing'

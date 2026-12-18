@@ -25,7 +25,7 @@ const CARD = {
   actions: [{ type: 'Action.Execute', title: 'Pizza', verb: POLL_VERB, data: { poll: 'p1', option: 0 } }],
 }
 
-function setup(opts: { sendResult?: unknown } = {}) {
+function setup(opts: { sendResult?: unknown; acks?: any } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'cct-replypoll-'))
   tmpDirs.push(dir)
   const allowlist = createAllowlist(join(dir, 'allowlist.json'))
@@ -53,7 +53,7 @@ function setup(opts: { sendResult?: unknown } = {}) {
     stateDir: '/tmp/unused', allowlistFile: '/tmp/unused', appId: 'a', appPassword: 'p', appType: 'SingleTenant' as const,
     tenantId: TENANT, bindHost: '127.0.0.1', port: 0,
   }
-  const sender = createReplySender({ config, adapter, allowlist, refs, targetedInbound, now: () => NOW } as any)
+  const sender = createReplySender({ config, adapter, allowlist, refs, targetedInbound, acks: opts.acks, now: () => NOW } as any)
   return { ...sender, state, allowlist, targetedInbound }
 }
 
@@ -96,6 +96,17 @@ describe('reply: sendPollCard', () => {
     await expect(s.sendPollCard('conv-abc', CARD)).rejects.toThrow('is not allowlisted')
     expect(s.state.calls).toBe(0)
     expect(s.state.sent).toHaveLength(0)
+  })
+
+  test('a poll card cancels the acknowledgement placeholder', async () => {
+    const cancelled: string[] = []
+    const acks = { cancel: (c: string) => cancelled.push(c), arm() {}, take: async () => undefined, stopAll() {} }
+    const s = setup({ acks })
+    expect(await s.sendPollCard('conv-abc', CARD)).toBe('m1')
+    expect(cancelled).toEqual(['conv-abc'])
+    // A refused send cancels nothing: it fails before the acknowledgement is touched.
+    await expect(s.sendPollCard('conv-nope', CARD)).rejects.toThrow('unknown conversation_id: conv-nope')
+    expect(cancelled).toEqual(['conv-abc'])
   })
 
   test('latest inbound targeted: refused with the sendReply text unless public', async () => {

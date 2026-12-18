@@ -51,5 +51,7 @@ A file that cannot be read stops the poll tools and the votes: they answer with 
 - A vote counts only in the conversation the poll was posted to; a click on a copy of the card elsewhere is answered "This poll is no longer available."
 - A vote stays counted when its voter is later removed from the allowlist; that person's new clicks are refused.
 - Voter names are shown as Teams gives them; Adaptive Card text formatting in a name (for example a link) is rendered.
+- A click after the closing time is not counted, even before the plugin closes the poll (it checks once a minute); the clicker sees the closed card.
+- A card update still being sent when the plugin stops is lost; the stored votes are kept and the next update of that poll shows them.
 
 Not measured against a live Teams: the card and invoke shapes follow the Microsoft Teams Universal Actions documentation. Polls with more than six options are not measured on a live Teams client; some clients may show the extra buttons in an overflow menu.

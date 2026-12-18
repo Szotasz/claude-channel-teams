@@ -255,9 +255,12 @@ describe('adapter: poll votes', () => {
 
   test('a store that throws gives Not recorded. and a fixed log line', async () => {
     let id = ''
+    let called = false
     const t = setup({
       polls: {
+        get: () => undefined,
         vote() {
+          called = true
           throw new Error(`secret failure for poll ${id}`)
         },
       },
@@ -270,6 +273,40 @@ describe('adapter: poll votes', () => {
     expect(err).not.toContain('secret')
     expect(t.voted).toEqual([])
     expect(t.events).toEqual([])
+    expect(called).toBe(true)
+  })
+
+  test('a store whose get throws gives Not recorded.', async () => {
+    const t = setup({
+      polls: {
+        get() {
+          throw new Error('secret get failure')
+        },
+        vote() {
+          throw new Error('vote must not run')
+        },
+      },
+    })
+    const err = await captureStderr(() => t.run(click(t.id)))
+    expect(answerBody(t).value).toBe('Not recorded.')
+    expect(err).toContain('teams channel: poll vote not recorded')
+    expect(err).not.toContain('secret')
+    expect(t.voted).toEqual([])
+  })
+
+  test('a click after the closing time is not recorded and shows the closed card', async () => {
+    const t = setup()
+    const late = t.store.create(
+      { conversationId: 'conv-abc', question: 'Late?', options: ['Go', 'No-go'], closesAt: '2026-01-01T10:05:00.000Z' },
+      new Date('2026-01-01T10:00:00.000Z'),
+    )
+    t.store.setMessageId(late.id, 'late-msg-1')
+    await t.run(click(late.id, { option: 0 }))
+    expect(t.store.get(late.id)!.votes).toEqual({})
+    expect(t.voted).toEqual([])
+    const body = answerBody(t)
+    expect(body.type).toBe(CT)
+    expect(body.value).toEqual(pollCard({ ...t.store.get(late.id)!, closed: true }))
   })
 
   test('a throwing onPollVote is logged and does not fail the turn', async () => {

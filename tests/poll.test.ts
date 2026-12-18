@@ -4,7 +4,9 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test'
+import { symlinkSync } from 'fs'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import fs from 'node:fs'
 import { tmpdir } from 'os'
 import { basename, dirname, join } from 'path'
 
@@ -192,6 +194,40 @@ describe('vote', () => {
     expect(store.vote(poll.id, 'AbCdEf00-0000-0000-0000-000000000000', 1, 'Ann')?.recorded).toBe(false)
   })
 
+  test('a vote at or after closesAt is not recorded when now is given', () => {
+    const file = stateFile()
+    const store = createPollStore(file)
+    const poll = store.create(input({ closesAt: '2026-01-01T10:05:00.000Z' }), new Date('2026-01-01T10:00:00.000Z'))
+    // One millisecond before the closing time it still counts.
+    expect(store.vote(poll.id, A, 0, 'Ann', new Date('2026-01-01T10:04:59.999Z'))?.recorded).toBe(true)
+    // Exactly at it, another voter is not recorded: the poll is closed for a late click.
+    const late = store.vote(poll.id, B, 1, 'Bob', new Date('2026-01-01T10:05:00.000Z'))
+    expect(late?.recorded).toBe(false)
+    expect(Object.keys(store.get(poll.id)!.votes)).not.toContain(B)
+    // Old callers pass no now: the vote is recorded as before.
+    const C = '33333333-3333-3333-3333-333333333333'
+    expect(store.vote(poll.id, C, 0, 'Cat')?.recorded).toBe(true)
+  })
+
+  test('a name-only change is recorded', () => {
+    const file = stateFile()
+    const store = createPollStore(file)
+    const poll = store.create(input(), NOW)
+    expect(store.vote(poll.id, A, 0, 'Ann')?.recorded).toBe(true)
+    const second = store.vote(poll.id, A, 0, 'Ann B')
+    expect(second?.recorded).toBe(true)
+    expect(second?.poll.votes[A]).toEqual({ option: 0, name: 'Ann B' })
+  })
+
+  test('a voter id __proto__ is stored as plain data', () => {
+    const file = stateFile()
+    const store = createPollStore(file)
+    const poll = store.create(input(), NOW)
+    expect(store.vote(poll.id, '__proto__', 0, 'Ann')?.recorded).toBe(true)
+    expect(Object.keys(createPollStore(file).get(poll.id)!.votes)).toContain('__proto__')
+    expect(({} as any).option).toBeUndefined()
+  })
+
   test('name is trimmed and cut to MAX_NAME; empty allowed', () => {
     const file = stateFile()
     const store = createPollStore(file)
@@ -316,6 +352,45 @@ describe('state file', () => {
     const poll = createPollStore(file).create(input(), NOW)
     createPollStore(file).vote(poll.id, A, 1, 'Ann')
     expect(createPollStore(file).get(poll.id)!.votes[A]!.option).toBe(1)
+  })
+
+  test('a link to a missing file throws PollStateError', () => {
+    if (process.platform === 'win32') return
+    const dir = mkdtempSync(join(tmpdir(), 'cct-poll-'))
+    tmpDirs.push(dir)
+    const file = join(dir, 'polls.json')
+    symlinkSync(join(dirname(file), 'nowhere.json'), file)
+    let err: unknown
+    try {
+      createPollStore(file).get('0123456789abcdef')
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(PollStateError)
+    expect((err as PollStateError).message).toContain('link to a missing file')
+  })
+
+  test('a failed rename throws PollStateError and keeps the old file', () => {
+    const file = stateFile()
+    const store = createPollStore(file)
+    store.create(input(), NOW)
+    const bytes = readFileSync(file)
+    const realRename = fs.renameSync
+    let err: unknown
+    try {
+      fs.renameSync = (() => {
+        throw Object.assign(new Error('EIO'), { code: 'EIO' })
+      }) as any
+      store.create(input(), NOW)
+    } catch (e) {
+      err = e
+    } finally {
+      fs.renameSync = realRename
+    }
+    expect(err).toBeInstanceOf(PollStateError)
+    expect((err as PollStateError).message).toContain('EIO')
+    expect(readFileSync(file)).toEqual(bytes)
+    expect(readdirSync(dirname(file))).toEqual([basename(file)])
   })
 })
 

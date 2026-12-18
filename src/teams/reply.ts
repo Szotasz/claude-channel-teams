@@ -595,6 +595,7 @@ export function createReplySender(deps: ReplyDeps) {
     assertPublicAllowed(conversationId, isPublic)
     const { ref } = assertAllowedConversation(conversationId)
     deps.typingPump?.stop(conversationId)
+    deps.acks?.cancel(conversationId) // a poll card answers the message: no acknowledgement placeholder after it
     let sentId: string | undefined
     await deps.adapter.continueConversation(deps.config.appId, asReference(ref), async turnContext => {
       const activity = { type: 'message', attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: card }] }

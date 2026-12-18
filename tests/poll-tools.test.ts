@@ -137,12 +137,14 @@ describe('closePoll', () => {
     expect(events).toHaveLength(0)
   })
 
-  test('closing twice says already closed and does not update again', async () => {
+  test('closing twice says already closed and sends the same closed card again', async () => {
     const id = idOf(await tools().createPoll(base))
     await tools().closePoll({ poll_id: id })
     const out = await tools().closePoll({ poll_id: id })
     expect(out.endsWith('\n(already closed)')).toBe(true)
-    expect(updates).toHaveLength(1)
+    expect(updates).toHaveLength(2)
+    expect(updates[1]!.card).toEqual(updates[0]!.card)
+    expect(events).toHaveLength(0)
   })
 
   test('a failed update keeps the poll closed and says so', async () => {
@@ -420,5 +422,53 @@ describe('review round 1', () => {
     const out = await tools().closePoll({ poll_id: id })
     expect(out).not.toContain('(the card could not be updated)')
     expect(updates).toHaveLength(0)
+  })
+
+  test('closing an already closed poll tries the card update again', async () => {
+    const t = tools()
+    const id = idOf(await t.createPoll(base))
+    updateError = new Error('down')
+    const first = await t.closePoll({ poll_id: id })
+    expect(first).toContain('(the card could not be updated)')
+    expect(store.get(id)!.closed).toBe(true)
+    updateError = undefined
+    const second = await t.closePoll({ poll_id: id })
+    expect(second).toContain('(already closed)')
+    expect(second).not.toContain('(the card could not be updated)')
+    expect(updates).toHaveLength(1)
+    expect(updates[0]!.card).toEqual(pollCard(store.get(id)!))
+  })
+
+  test('the expiry event is sent even when the card update fails', async () => {
+    const t = tools()
+    await t.createPoll({ ...base, closes_in_minutes: 5 })
+    const id = (store.due(new Date('2026-01-01T10:06:00.000Z'))[0]!).id
+    updateError = new Error('not allowed')
+    clock = new Date('2026-01-01T10:06:00.000Z')
+    expect(await t.expireDue()).toBe(1)
+    expect(events).toHaveLength(1)
+    expect(events[0].pollClosed).toBe(id)
+  })
+
+  test('a failed update after a vote during the send is logged', async () => {
+    const t = tools()
+    onSend = card => {
+      store.vote(card.actions[0].data.pollId, 'aad-1', 0, 'Ann')
+    }
+    updateError = new Error('down')
+    const realWrite = process.stderr.write
+    let text = ''
+    try {
+      process.stderr.write = ((chunk: any) => {
+        text += typeof chunk === 'string' ? chunk : String(chunk)
+        return true
+      }) as any
+      await t.createPoll(base)
+      await new Promise(r => setTimeout(r, 0))
+      await new Promise(r => setTimeout(r, 0))
+    } finally {
+      process.stderr.write = realWrite
+    }
+    expect(text).toContain('teams channel: poll card update failed')
   })
 })

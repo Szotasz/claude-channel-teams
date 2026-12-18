@@ -60,7 +60,10 @@ export interface PollStore {
   create(input: { conversationId: string; question: string; options: string[]; closesAt?: string }, now: Date): Poll
   setMessageId(pollId: string, messageId: string): Poll
   get(pollId: string): Poll | undefined
-  vote(pollId: string, aadObjectId: string, option: number, name: string): { poll: Poll; recorded: boolean } | undefined
+  /**
+   * A poll whose closesAt is not after now counts as closed (the sweep may not have closed it yet).
+   */
+  vote(pollId: string, aadObjectId: string, option: number, name: string, now?: Date): { poll: Poll; recorded: boolean } | undefined
   /** Idempotent: closing a closed poll returns it unchanged. */
   close(pollId: string): Poll | undefined
   /** Open polls whose closesAt is not after now. */
@@ -265,13 +268,13 @@ export function createPollStore(file: string): PollStore {
       return readPolls(file).find(p => p.id === pollId)
     },
 
-    vote(pollId, aadObjectId, option, name) {
+    vote(pollId, aadObjectId, option, name, now) {
       const polls = readPolls(file)
       const poll = polls.find(p => p.id === pollId)
       if (!poll) return undefined
       if (typeof aadObjectId !== 'string' || aadObjectId.trim() === '') throw new Error('invalid voter')
       if (!Number.isInteger(option) || option < 0 || option >= poll.options.length) throw new Error('invalid option')
-      if (poll.closed) return { poll, recorded: false }
+      if (poll.closed || (now !== undefined && poll.closesAt !== undefined && Date.parse(poll.closesAt) <= now.getTime())) return { poll, recorded: false }
       const key = aadObjectId.toLowerCase()
       const cleanName = (typeof name === 'string' ? name : '').trim().slice(0, MAX_NAME)
       const current = Object.prototype.hasOwnProperty.call(poll.votes, key) ? poll.votes[key] : undefined
