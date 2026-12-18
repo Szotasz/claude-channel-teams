@@ -471,4 +471,15 @@ describe('review round 1', () => {
     }
     expect(text).toContain('teams channel: poll card update failed')
   })
+
+  test('closing a closed poll without a message id adds no update note', async () => {
+    sentId = undefined
+    const t = tools()
+    const id = idOf(await t.createPoll(base))
+    await t.closePoll({ poll_id: id })
+    const out = await t.closePoll({ poll_id: id })
+    expect(out).toContain('(already closed)')
+    expect(out).not.toContain('(the card could not be updated)')
+    expect(updates).toHaveLength(0)
+  })
 })
