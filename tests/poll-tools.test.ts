@@ -183,3 +183,69 @@ describe('expireDue', () => {
     expect('messageId' in events[0]).toBe(false)
   })
 })
+
+describe('voteRecorded', () => {
+  const mk = (messageId?: string) => {
+    const poll = store.create({ conversationId: 'c1', question: 'Lunch?', options: ['Pizza', 'Sushi'] }, clock)
+    if (messageId) store.setMessageId(poll.id, messageId)
+    return store.get(poll.id)!
+  }
+  async function capture(f: () => Promise<void> | void): Promise<string> {
+    const orig = process.stderr.write
+    let out = ''
+    process.stderr.write = ((c: any) => {
+      out += String(c)
+      return true
+    }) as any
+    try {
+      await f()
+    } finally {
+      process.stderr.write = orig
+    }
+    return out
+  }
+
+  test('with a message id: one card update, no event', async () => {
+    const poll = mk('m9')
+    tools().voteRecorded(poll)
+    await new Promise(r => setTimeout(r, 0))
+    expect(updates).toEqual([{ conv: 'c1', id: 'm9', card: pollCard(poll) }])
+    expect(events).toEqual([])
+  })
+
+  test('without a message id: nothing', async () => {
+    tools().voteRecorded(mk())
+    await new Promise(r => setTimeout(r, 0))
+    expect(updates).toEqual([])
+    expect(events).toEqual([])
+  })
+
+  test('a rejecting update is logged and not unhandled', async () => {
+    const poll = mk('m9')
+    updateError = new Error('boom secret')
+    const unhandled: unknown[] = []
+    const h = (e: unknown) => unhandled.push(e)
+    process.on('unhandledRejection', h)
+    const err = await capture(async () => {
+      expect(() => tools().voteRecorded(poll)).not.toThrow()
+      await new Promise(r => setTimeout(r, 0))
+    })
+    process.off('unhandledRejection', h)
+    expect(err).toContain('teams channel: poll card update failed')
+    expect(err).not.toContain('secret')
+    expect(unhandled).toEqual([])
+  })
+
+  test('does not read the store', async () => {
+    const poll = mk('m9')
+    const t = createPollTools({
+      store: new Proxy({}, { get() { throw new Error('store used') } }) as any,
+      sender,
+      onEvent: e => events.push(e),
+      tenantId: 'tenant-1',
+    })
+    expect(() => t.voteRecorded(poll)).not.toThrow()
+    await new Promise(r => setTimeout(r, 0))
+    expect(updates.length).toBe(1)
+  })
+})

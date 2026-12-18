@@ -9,7 +9,7 @@ import { createReplySender } from '../src/teams/reply'
 import { createAllowlist } from '../src/pairing/allowlist'
 import { createPendingStore } from '../src/pairing/pair'
 import { createConversationRefStore } from '../src/teams/conversationRefs'
-import { POLL_VERB, createPollStore, pollCard, pollVoteFrom, type PollStore } from '../src/teams/poll'
+import { POLL_VERB, createPollStore, pollCard, pollVoteFrom, type Poll, type PollStore } from '../src/teams/poll'
 import { USER_VIEW_VERB, createKnownUsers, createUserViewStore } from '../src/teams/userViews'
 
 const SENDER = '00000000-0000-4000-8000-000000000001'
@@ -64,7 +64,8 @@ const click = (pollId: string, data: Record<string, unknown> = {}, over: Record<
     ...over,
   })
 
-function setup(opts: { polls?: 'real' | 'none' | Pick<PollStore, 'vote'> } = {}) {
+function setup(opts: { polls?: 'real' | 'none' | Pick<PollStore, 'vote'>; onPollVote?: (p: Poll) => void } = {}) {
+  const voted: Poll[] = []
   const dir = tempDir('cct-poll-')
   const allowlist = createAllowlist(join(dir, 'allowlist.json'))
   allowlist.addEntry(SENDER)
@@ -86,9 +87,10 @@ function setup(opts: { polls?: 'real' | 'none' | Pick<PollStore, 'vote'> } = {})
     onEvent: e => events.push(e),
     pending,
     ...(polls ? { polls } : {}),
+    onPollVote: opts.onPollVote ?? (p => voted.push(p)),
   })
   const run = (a: Activity) => turn(new TurnContext(bot as any, a))
-  return { run, events, bot, store, id: poll.id }
+  return { run, events, bot, store, voted, id: poll.id }
 }
 
 /** Captures what the handler writes to stderr while f runs. */
@@ -115,7 +117,7 @@ const answerBody = (t: { bot: RecordingAdapter }) => {
 const counts = (store: PollStore, id: string) => store.get(id)!.options.map((_, i) => Object.values(store.get(id)!.votes).filter(v => v.option === i).length)
 
 describe('adapter: poll votes', () => {
-  test('an allowlisted click records the vote, answers the card and updates the message', async () => {
+  test('an allowlisted click records the vote, answers the card and calls onPollVote without updating in the turn', async () => {
     const t = setup()
     await t.run(click(t.id, { option: 0 }))
     const poll = t.store.get(t.id)!
@@ -124,22 +126,24 @@ describe('adapter: poll votes', () => {
     expect(body.type).toBe(CT)
     expect(body.value).toEqual(pollCard(poll))
     expect(t.events).toEqual([])
-    expect(t.bot.updated.length).toBe(1)
-    expect(t.bot.updated[0].id).toBe('card-msg-1')
-    expect(t.bot.updated[0].attachments).toEqual([{ contentType: CT, content: pollCard(poll) }])
+    expect(t.voted.length).toBe(1)
+    expect(t.voted[0]!.votes[SENDER]).toEqual({ option: 0, name: 'Test User' })
+    expect(t.bot.updated).toEqual([])
   })
 
-  test('a changed vote replaces the old one; a repeat sends no update', async () => {
+  test('a changed vote replaces the old one; a repeat gives no call', async () => {
     const t = setup()
     await t.run(click(t.id, { option: 0 }))
     await t.run(click(t.id, { option: 1 }))
     expect(counts(t.store, t.id)).toEqual([0, 1])
-    expect(t.bot.updated.length).toBe(2)
+    expect(t.voted.length).toBe(2)
+    expect(t.voted[1]!.votes[SENDER]!.option).toBe(1)
     t.bot.sent.length = 0
     await t.run(click(t.id, { option: 1 }))
     expect(counts(t.store, t.id)).toEqual([0, 1])
     expect(answerBody(t).type).toBe(CT)
-    expect(t.bot.updated.length).toBe(2)
+    expect(t.voted.length).toBe(2)
+    expect(t.bot.updated).toEqual([])
     expect(t.events).toEqual([])
   })
 
@@ -150,6 +154,7 @@ describe('adapter: poll votes', () => {
     expect(answerBody(t).value).toBe('Not allowed.')
     expect(t.store.get(t.id)!.votes).toEqual({})
     expect(t.events).toEqual([])
+    expect(t.voted).toEqual([])
     expect(t.bot.updated).toEqual([])
   })
 
@@ -168,6 +173,7 @@ describe('adapter: poll votes', () => {
       expect(answerBody(t).value).toBe('Ignored.')
       expect(t.store.get(t.id)!.votes).toEqual({})
       expect(t.events).toEqual([])
+      expect(t.voted).toEqual([])
       expect(t.bot.updated).toEqual([])
     })
   }
@@ -176,6 +182,7 @@ describe('adapter: poll votes', () => {
     const t = setup()
     await t.run(click('0123456789abcdef'))
     expect(answerBody(t).value).toBe('This poll is no longer available.')
+    expect(t.voted).toEqual([])
     expect(t.bot.updated).toEqual([])
   })
 
@@ -195,6 +202,7 @@ describe('adapter: poll votes', () => {
     expect(body.value).toEqual(pollCard(t.store.get(t.id)!))
     expect('actions' in body.value).toBe(false)
     expect(t.store.get(t.id)!.votes).toEqual({})
+    expect(t.voted).toEqual([])
     expect(t.bot.updated).toEqual([])
   })
 
@@ -213,14 +221,16 @@ describe('adapter: poll votes', () => {
     expect(err).toContain('teams channel: poll vote not recorded')
     expect(err).not.toContain(t.id)
     expect(err).not.toContain('secret')
+    expect(t.voted).toEqual([])
     expect(t.events).toEqual([])
   })
 
-  test('a failing card update is logged and does not fail the turn', async () => {
-    const t = setup()
-    t.bot.updateActivity = async () => {
-      throw new Error('boom')
-    }
+  test('a throwing onPollVote is logged and does not fail the turn', async () => {
+    const t = setup({
+      onPollVote: () => {
+        throw new Error('boom')
+      },
+    })
     const err = await captureStderr(() => t.run(click(t.id)))
     expect(err).toContain('teams channel: poll card update failed')
     expect(err).not.toContain('boom')

@@ -68,7 +68,7 @@ import { makeEarlyAckTurn, type ActivityTurn } from './earlyAck.js'
 import { buildDialogTask, cardActionFrom, cardActionText, dialogInvokeFrom, dialogSubmitText } from './cardAction.js'
 import { ADAPTIVE_CARD_CONTENT_TYPE } from './cards.js'
 import { userViewInvokeFrom } from './userViews.js'
-import { pollCard, pollVoteFrom, type PollStore } from './poll.js'
+import { pollCard, pollVoteFrom, type Poll, type PollStore } from './poll.js'
 import { meetingEventFrom, meetingEventText } from './meetingEvents.js'
 import { meetingFromInfo, type MeetingStore } from './meetingTranscripts.js'
 import { withHeldContext, type FilterDecision, type HeldMessages, type UnmentionedFilter } from './unmentionedFilter.js'
@@ -339,6 +339,8 @@ export interface AdapterDeps {
   userViews?: { cardFor(viewId: string, aadObjectId: string): Record<string, unknown> | undefined }
   /** Poll votes; a click on a poll card button is recorded here, never sent to Claude. Optional for tests. */
   polls?: Pick<PollStore, 'vote'>
+  /** Called after a recorded poll vote, with the updated poll. Not awaited: the SDK writes an invoke's HTTP answer only after the whole turn, so the card update for everyone runs outside the turn. Optional for tests. */
+  onPollVote?: (poll: Poll) => void
   /** Whether meeting start / end events are delivered (TEAMS_MEETING_EVENTS). Optional so existing
    *  tests still wire. */
   meetingEvents?: boolean
@@ -1027,22 +1029,12 @@ export function makeTurnHandler(deps: AdapterDeps): (ctx: InboundTurn) => Promis
         }
         const shown = pollCard(result.poll)
         await answer(invoke, c => respondWithCard(c, shown))
-        const reply = invokeContext(ctx)
-        const messageId = result.poll.messageId || (typeof a.replyToId === 'string' && a.replyToId ? a.replyToId : undefined)
-        if (result.recorded && reply && messageId) {
-          later.push(
-            (async () => {
-              try {
-                await reply.updateActivity(asActivity({
-                  type: 'message',
-                  id: messageId,
-                  attachments: [{ contentType: ADAPTIVE_CARD_CONTENT_TYPE, content: shown }],
-                }))
-              } catch {
-                process.stderr.write('teams channel: poll card update failed\n')
-              }
-            })(),
-          )
+        if (result.recorded && deps.onPollVote) {
+          try {
+            deps.onPollVote(result.poll)
+          } catch {
+            process.stderr.write('teams channel: poll card update failed\n')
+          }
         }
         return
       }

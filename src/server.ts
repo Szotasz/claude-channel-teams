@@ -1254,6 +1254,7 @@ setInterval(() => { void pollTools.expireDue() }, 60_000).unref()
 const listener = startListener({
   config,
   polls,
+  onPollVote: poll => pollTools.voteRecorded(poll),
   adapter,
   // TEAMSEMUTOKEN1118: only Bot Framework channel tokens reach the SDK (channelToken.ts).
   inboundAuth: createChannelTokenVerifier(config.appId),

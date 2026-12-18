@@ -1,7 +1,7 @@
 /** The create_poll / close_poll tools and the expiry sweep. All logic here; src/server.ts only wires it. */
 
 import type { ChannelEventSink } from './adapter.js'
-import { pollCard, pollResultText, type PollStore } from './poll.js'
+import { pollCard, pollResultText, type Poll, type PollStore } from './poll.js'
 
 export const MIN_CLOSE_MINUTES = 5
 export const MAX_CLOSE_MINUTES = 10080
@@ -108,5 +108,19 @@ export function createPollTools(deps: PollToolDeps) {
     return count
   }
 
-  return { createPoll, closePoll, expireDue }
+  /** A vote was recorded: update the card for everyone, outside the inbound turn. Never throws, sends no event. */
+  function voteRecorded(poll: Poll): void {
+    if (!poll.messageId) return
+    try {
+      deps.sender
+        .updatePollCard(poll.conversationId, poll.messageId, pollCard(poll))
+        .catch(() => {
+          process.stderr.write('teams channel: poll card update failed\n')
+        })
+    } catch {
+      process.stderr.write('teams channel: poll card update failed\n')
+    }
+  }
+
+  return { createPoll, closePoll, expireDue, voteRecorded }
 }

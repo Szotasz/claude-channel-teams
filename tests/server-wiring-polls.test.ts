@@ -38,6 +38,10 @@ describe('server.ts poll wiring', () => {
     expect(server).toContain('setInterval(() => { void pollTools.expireDue() }, 60_000).unref()')
   })
 
+  test('the listener gets the vote hook', () => {
+    expect(server).toContain('onPollVote: poll => pollTools.voteRecorded(poll),')
+  })
+
   test('both tools are in the tool list', () => {
     expect(server).toContain("name: 'create_poll',")
     expect(server).toContain("name: 'close_poll',")
